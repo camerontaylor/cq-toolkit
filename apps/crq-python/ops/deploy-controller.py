@@ -80,6 +80,8 @@ def _load_helper(path: Path, expected_sha256: str | None = None):
                           + " does not match the owner-pinned "
                           + expected_sha256 + "; nothing imported or run")
     spec = importlib.util.spec_from_file_location("crq_prepare_host", path)
+    if spec is None:
+        raise Refused("helper " + str(path) + " has no Python loader for its file suffix")
     module = importlib.util.module_from_spec(spec)
     try:
         exec(compile(data, str(path), "exec"), module.__dict__)  # noqa: S102 - bound bytes
