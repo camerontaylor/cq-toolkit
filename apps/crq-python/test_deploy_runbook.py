@@ -57,7 +57,7 @@ class FakeUnits:
     def inventory(self):
         return list(TRIGGERS), list(SERVICES)
 
-    def state(self, unit):
+    def state(self, unit, timeout=None):
         return self.states.get(unit, "inactive")
 
     def stop(self, units):

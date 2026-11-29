@@ -332,16 +332,17 @@ def command_failure(args, exc):
 class RealUnits:
     """The live systemd user-unit provider; the only host-mutating seam."""
 
-    def _run(self, *args):
+    def _run(self, *args, timeout=None):
         try:
             return subprocess.check_output(args, text=True,
-                                           stderr=subprocess.PIPE).strip()
+                                           stderr=subprocess.PIPE,
+                                           timeout=timeout).strip()
         except subprocess.CalledProcessError as exc:
             raise Refused(command_failure(args, exc)) from exc
 
-    def state(self, unit):
+    def state(self, unit, timeout=None):
         return self._run("systemctl", "--user", "show", unit,
-                         "-pActiveState", "--value")
+                         "-pActiveState", "--value", timeout=timeout)
 
     def _names(self, command):
         args = ["systemctl", "--user", command, "--no-legend", "--no-pager",
@@ -967,16 +968,34 @@ class Run:
     def drain_services(self):
         deadline = self.clock() + self.args.service_drain_deadline_s
         while True:
-            observed = {unit: self.units.state(unit) for unit in self.services}
+            observed = {}
+            for unit in self.services:
+                # One clock read bounds one query: systemctl show can block
+                # past the deadline, so each query gets only the time that
+                # still remains, and its timeout is a FailStop, not a silent
+                # hang that keeps the hold and both locks without ever
+                # reporting recovery required.
+                remaining = max(0, deadline - self.clock())
+                try:
+                    observed[unit] = self.units.state(unit, timeout=remaining)
+                except subprocess.TimeoutExpired as exc:
+                    raise FailStop(
+                        "a service state query did not answer within the "
+                        "drain deadline; hold retained, nothing killed: "
+                        + str(exc)) from exc
+            # A query that answers within its deadline is kept.
             if all(state in DEAD_STATES for state in observed.values()):
                 return
-            if self.clock() >= deadline:
+            now = self.clock()
+            if now >= deadline:
                 raise FailStop(
                     "service drain expired after "
                     + str(self.args.service_drain_deadline_s)
                     + "s; hold retained, nothing killed: "
                     + json.dumps(observed, sort_keys=True))
-            self.sleep(5)
+            # Never wait past the deadline this loop enforces: cap the
+            # interval at the time that remains.
+            self.sleep(min(5, deadline - now))
 
     def drain_queue(self, record_name="drain.json"):
         if self.drain_fn is not None:
