@@ -222,6 +222,19 @@
           "by": "self-merge-prs:observe"
         }
       ]
+    },
+    "2505": {
+      "tuple": {
+        "head": "2d4095efefd46bbb6c9a7152bb92c57803ab1695",
+        "base": "cd56a0561d0b437b24a5d4dce30c75b15bc1157a",
+        "forcePushEpoch": 0
+      },
+      "observations": [
+        {
+          "observedAt": "2026-11-29T14:12:43.257Z",
+          "by": "self-merge-prs:observe"
+        }
+      ]
     }
   }
 }
