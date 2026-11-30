@@ -2200,7 +2200,8 @@ def switch_unit(effects, adapter, unit, runtime):
                     # transaction's durable, unfinished intent; otherwise
                     # leave the activated unit intact and report.
                     if not _unfinished_switch_record_visible(path, identity):
-                        return {**record, "journal_durability_uncertain":
+                        return {**record, "record_path": str(path),
+                                "journal_durability_uncertain":
                                 type(write_error).__name__ + ": "
                                 + str(write_error)[:400]}
                     raise  # pre-replacement failure: record still unfinished
@@ -2606,6 +2607,14 @@ def main(argv=None) -> int:
                 raise Refused(str(exc)[:400]) from exc
             record = switch_unit(effects, adapter, args.unit, args.runtime)
             print(json.dumps(record, indent=2, sort_keys=True))
+            if "journal_durability_uncertain" in record:
+                # The unit stays activated; only the result signaling changes:
+                # an automation step must not read unknown journal durability
+                # as success.
+                if not parser.json_mode:
+                    print("needs human: journal durability uncertain",
+                          file=sys.stderr)
+                return 3
         elif args.operation == "switch":
             plan = deploy_plan(effects, helper_module, args.sha, args.tag,
                                args.overlay, helper_sha256)
