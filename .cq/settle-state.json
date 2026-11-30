@@ -248,6 +248,19 @@
           "by": "self-merge-prs:observe"
         }
       ]
+    },
+    "2507": {
+      "tuple": {
+        "head": "977923f4925495db87de19f7c19cd53fa7605a37",
+        "base": "cd56a0561d0b437b24a5d4dce30c75b15bc1157a",
+        "forcePushEpoch": 0
+      },
+      "observations": [
+        {
+          "observedAt": "2026-11-30T10:01:27.842Z",
+          "by": "self-merge-prs:observe"
+        }
+      ]
     }
   }
 }
