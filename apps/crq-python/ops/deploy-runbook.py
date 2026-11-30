@@ -750,11 +750,30 @@ class Run:
         durable_write(path, receipt)
 
     def claim_run_dir(self):
+        """Create this run's private record directory durably.
+
+        The ``run-*`` entry lives in the record base directory, so ``base``
+        itself must be fsynced before admission is claimed: neither
+        ``durable_write`` (it syncs only the directory holding the file)
+        nor ``Hold.acquire`` (it syncs only the marker's own directory and
+        ancestors) ever makes the entry durable, and a power loss that kept
+        the admission marker while losing the ``run-*`` entry would leave
+        the recovery receipt and phase records unreachable.
+        """
         base = Path(self.args.record_dir)
         resolved = base.resolve()
         root = self.root.resolve()
         require(resolved != root and root not in resolved.parents,
                 "--record-dir must be outside the deployment checkout")
+        # Directories ``base.mkdir(parents=True)`` will create: each one's
+        # entry lives in its parent, so every such parent must be synced
+        # alongside ``base`` (the same rule Hold.acquire applies to the
+        # marker's directories).
+        created = []
+        probe = base
+        while not os.path.lexists(probe) and probe != probe.parent:
+            created.append(probe)
+            probe = probe.parent
         base.mkdir(mode=0o700, parents=True, exist_ok=True)
         require(not base.stat().st_mode & 0o077,
                 "private record directory must have mode 0700: " + str(base))
@@ -762,6 +781,14 @@ class Run:
                 + "-" + uuid.uuid4().hex[:6])
         self.run_dir = base / name
         self.run_dir.mkdir(mode=0o700)
+        # The run directory and every directory entry it depends on are
+        # durable here, before admission is claimed.
+        for directory in sorted({base} | {c.parent for c in created}):
+            descriptor = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
         return self.run_dir
 
     # -- validation ----------------------------------------------------
