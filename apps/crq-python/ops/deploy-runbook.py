@@ -982,6 +982,16 @@ class Run:
         if self.drain_fn is not None:
             polls = [self.drain_fn()]
             result = polls[0]
+            if result.get("drained") and not self.switch_attempted:
+                # The observation says the queue is quiescent: record it as
+                # the baseline now, before the diagnostic write below. If
+                # that write fails, the pre-switch restore must compare
+                # against the digests the quiescent host actually has: a
+                # tick admitted before the hold can finish during the drain
+                # and leave the preflight measurement stale. Once a switch
+                # is attempted the recorded baseline stays fixed.
+                self.preserved = self.controller.preserved_digests(
+                    self.effects)
             durable_write(Path(self.run_dir) / record_name,
                           {"polls": polls,
                            "drained": bool(result.get("drained")),
@@ -1046,6 +1056,16 @@ class Run:
                                deadline - now))
         result = polls[-1]
         if self.drain_fn is None:
+            if not self.switch_attempted:
+                # The loop only breaks on an accepted drained answer, so
+                # the queue is quiescent here: record it as the baseline
+                # before the diagnostic write below. If that write fails,
+                # the pre-switch restore must compare against the digests
+                # the quiescent host actually has instead of the stale
+                # preflight measurement. Once a switch is attempted the
+                # recorded baseline stays fixed.
+                self.preserved = self.controller.preserved_digests(
+                    self.effects)
             durable_write(Path(self.run_dir) / record_name,
                           {"polls": polls,
                            "drained": bool(result.get("drained")),
