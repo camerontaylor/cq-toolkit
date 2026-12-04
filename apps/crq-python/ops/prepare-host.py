@@ -818,7 +818,8 @@ def verify_target(root, target, tag=None):
         validate_unit_template(Path(path).name, git(root, 'show', f'{target}:{path}'))
 
 
-def switch(root, overlay, raw, target, tag=None, rollback_config=None):
+def switch(root, overlay, raw, target, tag=None, rollback_config=None,
+           tick_lock_held=False):
     """Move the checkout to ``target`` and install its rendered config.
 
     ``rollback_config`` is set only by a rollback to a recorded prior SHA:
@@ -829,6 +830,13 @@ def switch(root, overlay, raw, target, tag=None, rollback_config=None):
     A forward switch verifies the target and renders its config. A failed
     switch restores the original branch attachment when it still names the
     saved commit; an originally detached checkout stays detached.
+
+    ``tick_lock_held`` is set only by the checkout deploy and rollback
+    controller: it already holds this same tick.lock across its drain
+    observation and this call, so the exclusion spans the drain through the
+    checkout move without a gap. This span must not re-flock the file: a
+    second LOCK_EX|LOCK_NB on a fresh descriptor from the same process
+    fails against the caller's own lock and would abort the switch.
     """
     root_check(root, overlay)
     if rollback_config is None:
@@ -841,7 +849,9 @@ def switch(root, overlay, raw, target, tag=None, rollback_config=None):
         git(root, 'cat-file', '-e', target + '^{commit}')
         destination = rollback_config
     inactive(root)
-    with tick_lock(root):
+    # Every caller except the fenced checkout controller locks here itself;
+    # with ``tick_lock_held`` the caller's lock already covers this span.
+    with (contextlib.nullcontext() if tick_lock_held else tick_lock(root)):
         inactive(root)
         # The live config is whatever bytes are installed now. It is not
         # compared with a render of HEAD: the checkout may carry host edits

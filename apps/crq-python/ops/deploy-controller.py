@@ -394,7 +394,7 @@ class Effects:
     # -- tick lock --------------------------------------------------------
     @contextlib.contextmanager
     def tick_lock(self):
-        """Hold the runner's own tick lock across one unit transaction.
+        """Hold the runner's own tick lock across one fenced transaction.
 
         The stop/drain fence observes the queue at one instant and its
         systemd fence covers only the switched unit and its activators;
@@ -1618,36 +1618,51 @@ def deploy_plan(effects: Effects, helper_module, target: str, tag: str,
         prior_tag = prior_tag_for(effects, pre["state"]["prior_head"])
         plan = {"preflight": pre, "steps": [], "helper_sha256": helper_sha256}
         runner_units_stopped(helper_module, effects.root)
-        drain = drain_check(effects, _runner_liveness(effects))
-        plan["steps"].append({"step": "drain", **drain})
-        if not drain["drained"]:
-            raise Refused("queue-owned reviews alive/ambiguous; drain through the "
-                          "documented author-recovery path first: "
-                          + json.dumps(drain["blocked"])[:400])
-        # Preflight's preserved digests can predate a final tick that published
-        # the queue and heartbeat before this fence, so the preservation
-        # baseline is captured only now: units are stopped and drained, which
-        # is what proves nothing further writes (the rollback path captures
-        # its state after the same fence). The post-helper comparison below
-        # still catches any write during the switch itself.
-        state = {**pre["state"], **preserved_digests(effects)}
-        overlay, raw = helper_module.load_overlay(overlay_path)
-        helper_precheck(helper_module, effects.root, overlay, target, tag)
-        with mutation_record(effects, "deploy", state, target, tag, prior_tag,
-                             helper_sha256) as tx:
-            helper_module.switch(effects.root, overlay, raw, target, tag)
-            tx["phase"] = "preservation"
-            post = preservation_check(effects, state)
-            plan["steps"].append({"step": "preservation", **post})
-            tx["phase"] = "compatibility"
-            record = compatibility_record(effects, pre["state"]["prior_head"])
-            plan["rollback_compatibility_after"] = record
-            plan["automatic_rollback_permitted"] = rollback_compatible(
-                {**pre["rollback_compatibility"], **record})
-            journal = deploy_journal(pre["state"], target, tag, plan, prior_tag=prior_tag)
-            journal.update(outcome="completed", transaction_id=tx["id"])
-            tx["phase"] = "journal"
-            effects.journal_replace(tx["path"], journal)
+        # The drain below observes queue liveness once, and the helper's
+        # fences cover systemd units and jobs only: a manual tick, slot or
+        # repair invocation could still start after that observation,
+        # dispatch, release the lock and leave a run alive while the
+        # checkout moves. Hold the runner's own tick.lock from the drain
+        # observation through the helper's switch — every tick, slot and
+        # repair pass takes it — closing the whole window exactly as the
+        # per-unit switch does for its fence. A busy lock refuses before
+        # the durable intent: no mutation, no pending record. The helper is
+        # told the fence is already held, because its own LOCK_NB
+        # re-acquisition on a fresh descriptor would fail against this
+        # process's held lock.
+        with effects.tick_lock():
+            drain = drain_check(effects, _runner_liveness(effects))
+            plan["steps"].append({"step": "drain", **drain})
+            if not drain["drained"]:
+                raise Refused("queue-owned reviews alive/ambiguous; drain through the "
+                              "documented author-recovery path first: "
+                              + json.dumps(drain["blocked"])[:400])
+            # Preflight's preserved digests can predate a final tick that published
+            # the queue and heartbeat before this fence, so the preservation
+            # baseline is captured only now: units are stopped and drained, which
+            # is what proves nothing further writes (the rollback path captures
+            # its state after the same fence). The post-helper comparison below
+            # still catches any write during the switch itself.
+            state = {**pre["state"], **preserved_digests(effects)}
+            overlay, raw = helper_module.load_overlay(overlay_path)
+            helper_precheck(helper_module, effects.root, overlay, target, tag)
+            with mutation_record(effects, "deploy", state, target, tag, prior_tag,
+                                 helper_sha256) as tx:
+                helper_module.switch(effects.root, overlay, raw, target, tag,
+                                     tick_lock_held=True)
+                tx["phase"] = "preservation"
+                post = preservation_check(effects, state)
+                plan["steps"].append({"step": "preservation", **post})
+                tx["phase"] = "compatibility"
+                record = compatibility_record(effects, pre["state"]["prior_head"])
+                plan["rollback_compatibility_after"] = record
+                plan["automatic_rollback_permitted"] = rollback_compatible(
+                    {**pre["rollback_compatibility"], **record})
+                journal = deploy_journal(pre["state"], target, tag,
+                                         plan, prior_tag=prior_tag)
+                journal.update(outcome="completed", transaction_id=tx["id"])
+                tx["phase"] = "journal"
+                effects.journal_replace(tx["path"], journal)
         return plan
 
 
@@ -2445,38 +2460,47 @@ def rollback_plan(effects: Effects, helper_module, prior: dict,
                           "keys); operator recovery required (never restore old queue "
                           "snapshots or start incompatible binaries)")
         runner_units_stopped(helper_module, effects.root)
-        drain = drain_check(effects, _runner_liveness(effects))
-        if not drain["drained"]:
-            raise Refused("cannot roll back with live/ambiguous reviews: "
-                          + json.dumps(drain["blocked"])[:400])
-        # The journal predates any state written by the newly deployed runner.
-        # Recheck the live queue for the recorded prior reader under this lock,
-        # only after the units are stopped and drained: a tick still finishing
-        # before the fence could otherwise add author_* keys between this check
-        # and captured_state below.
-        live_compatibility = compatibility_record(effects, record["prior_head"])
-        if not rollback_compatible(live_compatibility):
-            raise Refused("rollback disabled: current queue state the prior target "
-                          "cannot provably read; operator recovery required "
-                          "(never restore old queue snapshots or start "
-                          "incompatible binaries)")
-        state = captured_state(effects)
-        prior_tag = prior_tag_for(effects, state["prior_head"])
-        overlay, raw = helper_module.load_overlay(overlay_path)
-        helper_precheck(helper_module, effects.root, overlay, record["prior_head"],
-                        record["tag"])
-        with mutation_record(effects, "rollback", state, record["prior_head"],
-                             record["tag"], prior_tag, helper_sha256) as tx:
-            helper_module.switch(effects.root, overlay, raw, record["prior_head"],
-                                 record["tag"])
-            tx["phase"] = "preservation"
-            preservation_check(effects, state)
-            tx["phase"] = "journal"
-            effects.journal_replace(tx["path"], {
-                "schema_version": JOURNAL_SCHEMA, "operation": "rollback",
-                "outcome": "completed", "transaction_id": tx["id"], "at": now_iso(),
-                "to": record["prior_head"], "tag": record["tag"],
-                "helper_sha256": helper_sha256})
+        # The same dispatch window as the checkout deploy: the drain observes
+        # queue liveness once, so the runner's own tick.lock must exclude a
+        # manual tick, slot or repair invocation from that observation
+        # through the switch (the helper's queued-job check covers systemd
+        # jobs only, not a direct runner invocation). A busy lock refuses
+        # before the durable intent. The helper is told the fence is already
+        # held: its own LOCK_NB re-acquisition on a fresh descriptor would
+        # fail against this process's held lock.
+        with effects.tick_lock():
+            drain = drain_check(effects, _runner_liveness(effects))
+            if not drain["drained"]:
+                raise Refused("cannot roll back with live/ambiguous reviews: "
+                              + json.dumps(drain["blocked"])[:400])
+            # The journal predates any state written by the newly deployed runner.
+            # Recheck the live queue for the recorded prior reader under this lock,
+            # only after the units are stopped and drained: a tick still finishing
+            # before the fence could otherwise add author_* keys between this check
+            # and captured_state below.
+            live_compatibility = compatibility_record(effects, record["prior_head"])
+            if not rollback_compatible(live_compatibility):
+                raise Refused("rollback disabled: current queue state the prior target "
+                              "cannot provably read; operator recovery required "
+                              "(never restore old queue snapshots or start "
+                              "incompatible binaries)")
+            state = captured_state(effects)
+            prior_tag = prior_tag_for(effects, state["prior_head"])
+            overlay, raw = helper_module.load_overlay(overlay_path)
+            helper_precheck(helper_module, effects.root, overlay, record["prior_head"],
+                            record["tag"])
+            with mutation_record(effects, "rollback", state, record["prior_head"],
+                                 record["tag"], prior_tag, helper_sha256) as tx:
+                helper_module.switch(effects.root, overlay, raw, record["prior_head"],
+                                     record["tag"], tick_lock_held=True)
+                tx["phase"] = "preservation"
+                preservation_check(effects, state)
+                tx["phase"] = "journal"
+                effects.journal_replace(tx["path"], {
+                    "schema_version": JOURNAL_SCHEMA, "operation": "rollback",
+                    "outcome": "completed", "transaction_id": tx["id"], "at": now_iso(),
+                    "to": record["prior_head"], "tag": record["tag"],
+                    "helper_sha256": helper_sha256})
         return {"rolled_back_to": record["prior_head"], "tag": record["tag"],
                 "helper_sha256": helper_sha256}
 
