@@ -97,6 +97,7 @@ sys.dont_write_bytecode = True
 
 OPS_DIR = Path(__file__).resolve().parent
 MARKER_RELPATH = "apps/crq-python/state/runner-disabled"
+INTENT_RELPATH = "apps/crq-python/state/runbook-intent.json"
 CONFIG_RELPATH = "apps/crq-python/config.json"
 SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
 PLACEHOLDER = "@HOST_CQ_BIN@"
@@ -838,6 +839,86 @@ class Run:
                               + str(directory) + "; recover it before "
                               "switching: " + str(exc)) from exc
 
+    def refuse_unfinished_runbook_intent(self):
+        """Refuse while a durable deploy intent from an earlier run exists.
+
+        The controller-transaction guard reads journals in ``--record-dir``
+        and the overlay's record dir; a runbook deploy writes neither, so
+        this runbook keeps its own intent at ``INTENT_RELPATH`` in the
+        checkout's ignored ``state/`` directory. The file is claimed under
+        the deploy lock this run holds and removed only after a verified
+        outcome or by an owner reconciling explicitly, so an intent that
+        exists here is an unfinished deploy this checkout must not build
+        on. Refusing before the hold is claimed keeps this run from
+        stopping triggers or draining on top of it.
+        """
+        path = Path(self.root) / INTENT_RELPATH
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise Refused("cannot read the runbook intent " + str(path)
+                          + ": " + str(exc)) from exc
+        raise Refused(
+            "an unfinished deploy intent exists at " + str(path) + ": "
+            + raw.decode("utf-8", "replace").strip()[:400]
+            + "; the run that wrote it may have died after switching the "
+            "checkout but before a verified outcome, so this target may be "
+            "running unverified. Reconcile that run (its run record names "
+            "the target and the prior SHA) and remove the intent file "
+            "explicitly before deploying again.")
+
+    def claim_runbook_intent(self):
+        """Persist this run's durable deploy intent before the switch.
+
+        Claimed only once the hold is this run's, so an intent on disk
+        always pairs with a run that owned admission: any death from the
+        drain through the health window leaves the intent behind, and the
+        next deploy refuses at refuse_unfinished_runbook_intent instead of
+        adopting an unverified checkout as its prior SHA.
+        """
+        path = Path(self.root) / INTENT_RELPATH
+        require(not path.exists(),
+                "a runbook intent appeared at " + str(path) + " while this "
+                "run holds the deploy lock; refusing to overwrite it")
+        durable_write(path, {
+            "operation": "deploy",
+            "written_at": now_iso(),
+            "target": self.target,
+            "prior_sha": self.prior_sha,
+            "run_dir": str(self.run_dir),
+            "pid": os.getpid(),
+        })
+
+    def clear_runbook_intent(self):
+        """Remove this run's intent durably after a verified outcome.
+
+        The callers are complete() (verified completion), rollback_to_prior
+        and restore_before_switch (verified restoration); the third way the
+        file leaves is explicit reconciliation by the owner. FileNotFoundError
+        is already clear; any other removal or directory-sync failure raises
+        recovery, because a possibly-present intent must keep refusing new
+        deploys until it is verifiably gone.
+        """
+        path = Path(self.root) / INTENT_RELPATH
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise RecoveryRequired(
+                "the runbook intent " + str(path) + " could not be removed ("
+                + repr(exc)[:200] + "); while it remains, every later deploy "
+                "refuses until it is removed explicitly") from exc
+        try:
+            Hold._sync_path(path.parent)
+        except OSError as exc:
+            raise RecoveryRequired(
+                "the runbook intent " + str(path) + " was removed but its "
+                "removal could not be synced (" + repr(exc)[:200]
+                + "); it may reappear after a power loss") from exc
+
     def _run(self):
         require(self.args.root and Path(self.args.root).is_dir(),
                 "--root must name the deployment checkout")
@@ -917,11 +998,29 @@ class Run:
         # check. A clear journal still permits the normal drain and switch.
         self.refuse_unfinished_controller_transactions()
 
+        # Controller journals do not record a runbook deploy, so the guard
+        # above cannot see one. This runbook's own durable, checkout-scoped
+        # intent is checked at the same point, under the deploy lock this
+        # run already holds and before the hold is claimed: a run that died
+        # after releasing admission but before a verified outcome leaves the
+        # checkout on an unverified target with the admission marker gone
+        # and the deploy and controller locks released (the kernel drops a
+        # dead process's flocks). Refusing here keeps this run from
+        # adopting that target as its prior SHA -- and from later rolling
+        # back to it -- until the earlier run is reconciled.
+        self.refuse_unfinished_runbook_intent()
+
         # The held phase rewrites phase.json, so the pre-admission evidence
         # must be copied to its own immutable receipt first: if this process
         # dies in the drain or the switch, the receipt is what recovery reads.
         self.persist_recovery_receipt()
         self.acquire_hold(Hold(self.root))
+        # The intent is claimed while the deploy lock and the hold are both
+        # this run's and before the switch, so any death from the drain
+        # through the health window leaves the file behind with the hold.
+        # It is cleared only by clear_runbook_intent after a verified
+        # outcome, or removed explicitly by an owner reconciling the run.
+        self.claim_runbook_intent()
         self.phase("held")
         self.narrate("hold acquired; stopping triggers")
         self.stop_triggers()
@@ -1243,6 +1342,12 @@ class Run:
         self.phase("admission_released")
 
     def complete(self):
+        # The health window proved the target: verified completion is the
+        # first of the only three ways this run's durable intent may be
+        # cleared. A failed clear raises recovery and leaves the file for
+        # an owner to remove, rather than admit deploys onto an
+        # unreconciled runbook record.
+        self.clear_runbook_intent()
         compatibility = self.controller.compatibility_record(
             self.effects, self.prior_sha)
         self.rollback = {
@@ -1351,6 +1456,11 @@ class Run:
                 + json.dumps(observed, sort_keys=True) + " expected "
                 + json.dumps(self.original, sort_keys=True))
         self.final_triggers = observed
+        # Every restoration check above passed, so verified restoration
+        # clears the durable intent here, before the hold is released or
+        # the record is written; a failed clear raises recovery with the
+        # hold retained for the owner.
+        self.clear_runbook_intent()
         self.rollback = {"permitted": True, "to": self.prior_sha,
                          "reason": reason[:400], "cq_bin": self.cq_bin,
                          "restored_config_sha256": sha256_bytes(live_config)}
@@ -1492,6 +1602,16 @@ class Run:
                         "pre-switch restore mismatch: observed "
                         + json.dumps(observed, sort_keys=True))
             self.hold.release()
+            try:
+                # The pre-switch measurements were verified above and the
+                # hold was this run's: nothing live was switched, so
+                # verified restoration clears the durable intent. A failed
+                # clear fail-stops with the intent left for the owner.
+                self.clear_runbook_intent()
+            except RecoveryRequired as exc:
+                self.fail_stop("the restored host could not be recorded as "
+                               "deployable (" + str(exc)[:200] + ")")
+                return
         except Exception as exc:
             self.fail_stop("pre-switch restore failed after refusal ("
                            + str(reason)[:200] + "): " + repr(exc))
