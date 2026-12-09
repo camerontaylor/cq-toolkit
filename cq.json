@@ -62,8 +62,8 @@
   ],
   "roles": {
     "worker": {
-      "provider": "zai",
-      "model": "glm-5.3-flash"
+      "provider": "opencode-go",
+      "model": "deepseek-v4.1-flash"
     },
     "rescue": {
       "provider": "opencode-go",

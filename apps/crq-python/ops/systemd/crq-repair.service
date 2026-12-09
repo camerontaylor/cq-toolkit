@@ -4,8 +4,10 @@ Description=CRQ detached repair inbox drain
 Type=simple
 Nice=10
 Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-# Private, mode 0600, outside Git: exactly ZAI_API_KEY=... for the cq fixer/judge.
-# Without it crq_repair.py refuses to dispatch rather than failing every job.
+# Private, mode 0600, outside Git: the provider keys for the cq fixer/judge roles
+# and fallbacks (ZAI_API_KEY, OPENCODE_GO_API_KEY/_BASE_URL, DEEPSEEK_API_KEY).
+# If a cq role has no ready provider, crq_repair.py refuses to dispatch rather
+# than failing every job.
 EnvironmentFile=-%h/.config/crq/repair.env
 WorkingDirectory=@CRQ_ROOT@
 ExecStart=/usr/bin/env python3 @CRQ_ROOT@/crq_repair.py

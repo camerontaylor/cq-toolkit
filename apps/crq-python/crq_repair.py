@@ -1647,12 +1647,12 @@ def run(argv=None):
         narrate('repair dispatch disabled: verified Paseo endpoint and read-only mode required')
         return 0, {'status': 'disabled', 'reason': 'verified Paseo endpoint and read-only mode required'}
     # A missing key would otherwise turn every attempt into a FAILED verdict.
-    if any(role['driver'] == 'cq' and role['model'].startswith('zai/') for role in repair['roles'].values()) \
-            and not os.environ.get('ZAI_API_KEY') and not any(
-                provider_ready(candidate) for role in repair['roles'].values()
-                for candidate in fallback_roles(config, role)[1:]):
-        narrate('repair dispatch disabled: ZAI_API_KEY is not in the service environment')
-        return 0, {'status': 'disabled', 'reason': 'ZAI_API_KEY is not in the service environment'}
+    # Every cq role needs at least one ready provider in its fallback chain,
+    # whichever provider the committed or host config chose as primary.
+    if not all(any(provider_ready(candidate) for candidate in fallback_roles(config, role))
+               for role in repair['roles'].values() if role['driver'] == 'cq'):
+        narrate('repair dispatch disabled: no cq role provider key is in the service environment')
+        return 0, {'status': 'disabled', 'reason': 'no cq role provider key is in the service environment'}
     if blocked(repair):
         narrate('repair dispatch paused: GLM peak blackout')
         return 0, {'status': 'paused', 'reason': 'GLM peak blackout'}

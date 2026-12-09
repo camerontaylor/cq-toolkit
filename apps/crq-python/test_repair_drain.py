@@ -32,6 +32,8 @@ ROLES = {'fixer': {'driver': 'cq', 'model': 'zai/glm-5.3-flash'},
          'fixer_escalation': {'driver': 'cq', 'model': 'zai/glm-5.3'},
          'judge': {'driver': 'cq', 'model': 'zai/glm-5.3-flash'},
          'judge_critical': {'driver': 'cq', 'model': 'zai/glm-5.3'}}
+# Committed defaults since 2026-12-09: Z.ai is out of balance, so every role runs on OpenCode Go DeepSeek.
+COMMITTED_ROLES = {name: {'driver': 'cq', 'model': 'opencode-go/deepseek-v4.1-flash'} for name in ROLES}
 BLACKOUT = {'tz': 'Asia/Singapore', 'days': [1, 2, 3, 4, 5], 'start': '14:00', 'end': '18:00'}
 SOURCE_TEXT = ('line one\nline two\nline three\nline four\nline five\nline six\n'
                'def handler(value):\n    first = value\n    second = first\n    return second\n'
@@ -2340,6 +2342,25 @@ class RepairDrainTest(unittest.TestCase):
             service.main([])
         drain.assert_called_once()
 
+    def test_main_requires_a_ready_provider_for_opencode_go_roles(self):
+        # The readiness gate follows the configured provider, not only zai/.
+        config = {**self.config, 'repair': {**self.config['repair'], 'roles': COMMITTED_ROLES,
+                                            'fallback_models': []}}
+        atomic(self.root / 'config.json', config)
+        stdout = io.StringIO()
+        with mock.patch.dict(os.environ, {'ZAI_API_KEY': 'unused-fixture'}, clear=True), \
+             mock.patch.object(service, 'drain', return_value=None) as drain, \
+             contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+            service.main([])
+        drain.assert_not_called()
+        self.assertEqual(json.loads(stdout.getvalue())['status'], 'disabled')
+        with mock.patch.dict(os.environ, {'OPENCODE_GO_API_KEY': 'fixture',
+                                          'OPENCODE_GO_BASE_URL': 'https://fixture.invalid'}, clear=True), \
+             mock.patch.object(service, 'blocked', return_value=False), \
+             mock.patch.object(service, 'drain', return_value=None) as drain:
+            service.main([])
+        drain.assert_called_once()
+
     def test_disabled_dispatch_narrates_on_stderr_and_emits_one_json_status(self):
         # I1: stdout is the machine-readable channel and carries exactly one
         # JSON status; the narration stays on stderr.
@@ -3190,7 +3211,7 @@ class RepairDrainTest(unittest.TestCase):
         self.assertIsInstance(repair['spend_authorization'], str)
         self.assertIn('2026-11-08', repair['spend_authorization'])
         self.assertEqual(repair['fallback_models'], ['opencode-go/deepseek-v4.1-flash', 'deepseek/deepseek-flash'])
-        self.assertEqual(repair['roles'], ROLES)
+        self.assertEqual(repair['roles'], COMMITTED_ROLES)
         self.assertEqual(repair['blackout'], {'enabled': False, **BLACKOUT})  # suspended 2026-11-02
         self.assertNotIn('peak', repair)
         # Owner 2026-11-06: output-only cap and a 200k context ceiling for cq;
