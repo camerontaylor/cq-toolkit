@@ -32,6 +32,8 @@ ROLES = {'fixer': {'driver': 'cq', 'model': 'zai/glm-5.3-flash'},
          'fixer_escalation': {'driver': 'cq', 'model': 'zai/glm-5.3'},
          'judge': {'driver': 'cq', 'model': 'zai/glm-5.3-flash'},
          'judge_critical': {'driver': 'cq', 'model': 'zai/glm-5.3'}}
+# Committed defaults since 2026-12-09: Z.ai is out of balance, so every role runs on OpenCode Go DeepSeek.
+COMMITTED_ROLES = {name: {'driver': 'cq', 'model': 'opencode-go/deepseek-v4.1-flash'} for name in ROLES}
 BLACKOUT = {'tz': 'Asia/Singapore', 'days': [1, 2, 3, 4, 5], 'start': '14:00', 'end': '18:00'}
 SOURCE_TEXT = ('line one\nline two\nline three\nline four\nline five\nline six\n'
                'def handler(value):\n    first = value\n    second = first\n    return second\n'
@@ -3190,7 +3192,7 @@ class RepairDrainTest(unittest.TestCase):
         self.assertIsInstance(repair['spend_authorization'], str)
         self.assertIn('2026-11-08', repair['spend_authorization'])
         self.assertEqual(repair['fallback_models'], ['opencode-go/deepseek-v4.1-flash', 'deepseek/deepseek-flash'])
-        self.assertEqual(repair['roles'], ROLES)
+        self.assertEqual(repair['roles'], COMMITTED_ROLES)
         self.assertEqual(repair['blackout'], {'enabled': False, **BLACKOUT})  # suspended 2026-11-02
         self.assertNotIn('peak', repair)
         # Owner 2026-11-06: output-only cap and a 200k context ceiling for cq;

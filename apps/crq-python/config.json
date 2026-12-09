@@ -62,22 +62,23 @@
     },
     "judge_sample_rate": 0.0,
     "cq_bin": "@HOST_CQ_BIN@",
+    "_roles_note": "2026-12-09: Z.ai is out of balance (429 code 1113), so every role defaults to OpenCode Go DeepSeek. Restore the zai/glm-5.3 roles once the Z.ai plan is recharged.",
     "roles": {
       "fixer": {
         "driver": "cq",
-        "model": "zai/glm-5.3-flash"
+        "model": "opencode-go/deepseek-v4.1-flash"
       },
       "fixer_escalation": {
         "driver": "cq",
-        "model": "zai/glm-5.3"
+        "model": "opencode-go/deepseek-v4.1-flash"
       },
       "judge": {
         "driver": "cq",
-        "model": "zai/glm-5.3-flash"
+        "model": "opencode-go/deepseek-v4.1-flash"
       },
       "judge_critical": {
         "driver": "cq",
-        "model": "zai/glm-5.3"
+        "model": "opencode-go/deepseek-v4.1-flash"
       }
     },
     "paseo_host": null,
