@@ -251,13 +251,13 @@
     },
     "2508": {
       "tuple": {
-        "head": "a70dcafc364e2bbc110e1f340c6c48555d8e804d",
+        "head": "e09dcd6d1e751a1e822805238942c92fdd481597",
         "base": "c67ef3b91be47e2e5f9a53bf0d422e5345275c00",
         "forcePushEpoch": 0
       },
       "observations": [
         {
-          "observedAt": "2026-12-09T06:29:56.861Z",
+          "observedAt": "2026-12-09T06:45:02.360Z",
           "by": "self-merge-prs:observe"
         }
       ]
