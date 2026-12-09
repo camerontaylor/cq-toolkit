@@ -11,8 +11,10 @@ or a held activation are historical; no committed role uses those drivers now.
 
 1. Deploy a runner containing this change; set the private overlay's
    `repair.enabled` to `true` (it is a host switch; `false` keeps repair off).
-2. Write `~/.config/crq/repair.env` (mode 0600, outside Git) containing exactly
-   `ZAI_API_KEY=...`. Without it the service refuses before any dispatch.
+2. Write `~/.config/crq/repair.env` (mode 0600, outside Git) with the provider
+   keys the configured roles and `fallback_models` use: `ZAI_API_KEY`,
+   `OPENCODE_GO_API_KEY` + `OPENCODE_GO_BASE_URL`, `DEEPSEEK_API_KEY`. If any cq
+   role has no ready provider in its chain, the service refuses before any dispatch.
 3. `repair.cq_bin` must point at a built cq `dist/cli.js` whose directory also
    holds `driver/ai-sdk/index.js` and `driver/served-model.js` (judge bridge).
 4. Install the rendered units, then:
@@ -112,7 +114,7 @@ verified Codex hard-budget launcher. No role is silently changed to bypass it.
 
 Encrypted CQ credential presence is not service availability. Proposed wiring is
 only the existing encrypted-secret render path into a private CQ-only
-`EnvironmentFile`, with the CQ key mapped to exactly `ZAI_API_KEY`. Do not inherit
+`EnvironmentFile`, holding only the provider keys listed in step 2. Do not inherit
 broader secret environments, print values, store plaintext in Git or alter signer
 units, custody, keys or transport. Confirm names/presence and modes only. The
 repair service currently has no such verified environment wiring.

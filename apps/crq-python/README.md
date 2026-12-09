@@ -129,10 +129,12 @@ The drain's
 inbox path unit fires while the enqueuing tick still holds the lock, so an
 instant skip dropped every path-triggered pass.
 Runtime dispatch requires `repair.enabled`, a recorded
-`repair.spend_authorization` string, and `ZAI_API_KEY` in the service environment
-(`EnvironmentFile=-%h/.config/crq/repair.env`). Roles use cq-driver GLM by default, with OpenCode Go and direct DeepSeek fallbacks
-(fixer `zai/glm-5.3-flash`, escalation `zai/glm-5.3`, judge `zai/glm-5.3-flash`,
-critical judge `zai/glm-5.3`). `repair.blackout.enabled` switches the window on
+`repair.spend_authorization` string, and, for every cq role, a ready provider key
+somewhere in its fallback chain in the service environment
+(`EnvironmentFile=-%h/.config/crq/repair.env`). Since 2026-12-09 every role uses
+`opencode-go/deepseek-v4.1-flash` because Z.ai is out of balance, with a direct
+DeepSeek fallback. Before that the roles were cq-driver GLM (fixer and judge
+`zai/glm-5.3-flash`, escalation and critical judge `zai/glm-5.3`). `repair.blackout.enabled` switches the window on
 or off (committed `false` since 2026-11-02: GLM quota is plentiful); the host
 overlay may set it to `true`/`false` and a `live-config` render applies it. While
 enabled, inside `repair.blackout` (14:00-18:00

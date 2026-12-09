@@ -2342,6 +2342,25 @@ class RepairDrainTest(unittest.TestCase):
             service.main([])
         drain.assert_called_once()
 
+    def test_main_requires_a_ready_provider_for_opencode_go_roles(self):
+        # The readiness gate follows the configured provider, not only zai/.
+        config = {**self.config, 'repair': {**self.config['repair'], 'roles': COMMITTED_ROLES,
+                                            'fallback_models': []}}
+        atomic(self.root / 'config.json', config)
+        stdout = io.StringIO()
+        with mock.patch.dict(os.environ, {'ZAI_API_KEY': 'unused-fixture'}, clear=True), \
+             mock.patch.object(service, 'drain', return_value=None) as drain, \
+             contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+            service.main([])
+        drain.assert_not_called()
+        self.assertEqual(json.loads(stdout.getvalue())['status'], 'disabled')
+        with mock.patch.dict(os.environ, {'OPENCODE_GO_API_KEY': 'fixture',
+                                          'OPENCODE_GO_BASE_URL': 'https://fixture.invalid'}, clear=True), \
+             mock.patch.object(service, 'blocked', return_value=False), \
+             mock.patch.object(service, 'drain', return_value=None) as drain:
+            service.main([])
+        drain.assert_called_once()
+
     def test_disabled_dispatch_narrates_on_stderr_and_emits_one_json_status(self):
         # I1: stdout is the machine-readable channel and carries exactly one
         # JSON status; the narration stays on stderr.
