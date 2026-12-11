@@ -328,6 +328,28 @@ class RefreshTests(unittest.TestCase):
             self.assertEqual([entry["repo"] for entry in entries], ["other/app"])
             self.assertTrue(any("name collision" in line for line in log))
 
+    def test_an_existing_catalog_entry_wins_a_name_collision(self):
+        rows = [
+            {"full_name": "owner/app", "default_branch": "main", "archived": False,
+             "fork": False, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"},
+            {"full_name": "other/app", "default_branch": "main", "archived": False,
+             "fork": False, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / auto_repos.CATALOG
+            path.write_text(json.dumps([{
+                "repo": "owner/app", "clone": str(clone(td, "owner/app")),
+                "default_branch": "main", "discovery": {"push": False, "pr": True},
+                "floor": "2020-01-01T00:00:00Z", "findings": "issue"}]))
+            clone(td, "other/app")
+            old = time.time() - 3600
+            os.utime(path, (old, old))
+            log = auto_repos.refresh(TwoOwnerRunner(td, rows=rows))
+            entries = repo_registry.load_auto(path)
+            self.assertEqual([entry["repo"] for entry in entries], ["owner/app"])
+            self.assertEqual(entries[0]["floor"], "2020-01-01T00:00:00Z")
+            self.assertTrue(any("using owner/app" in line for line in log))
+
     def test_pending_name_is_reserved_before_candidate_selection(self):
         rows = [
             {"full_name": "other/app", "default_branch": "main", "archived": False,

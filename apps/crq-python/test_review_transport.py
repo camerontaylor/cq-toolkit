@@ -163,6 +163,56 @@ class DefaultBranchTests(unittest.TestCase):
         authorize.assert_not_called()
         self.assertEqual(result["state"], "done")
 
+    def test_new_submissions_provision_then_authorize_before_admission(self):
+        for name, branches, target, allowed in (
+                ("denied", [], "release", False),
+                ("policy-allowed", ["release"], "release", True),
+                ("default-allowed", [], "main", True)):
+            with self.subTest(name=name):
+                order = []
+                runner = SimpleNamespace(STATE=Path("."), REPO="owner/primary",
+                                         CONFIG={},
+                                         iso=lambda: "2026-12-11T00:00:00Z",
+                                         load_queue=lambda: {"items": [], "review_requests": {}})
+                req = {"op": "submit", "request_id": "r1",
+                       "inputs": {"repo": "other/repo", "target": target,
+                                  "base_commit": "b" * 40, "head_commit": "h" * 40,
+                                  "head_tree": "t" * 40}}
+                policy = {"write": ["developer"], "enabled": True, "branches": branches}
+                real_authorize = review_transport.target_authorized
+
+                def provision(*args):
+                    order.append("provision")
+                    return True
+
+                def authorize(*args):
+                    order.append("authorize")
+                    return real_authorize(*args)
+
+                with mock.patch.object(review_transport, "decode", return_value=req), \
+                        mock.patch.object(review_transport.queue_transport, "validate_policy",
+                                          return_value=policy), \
+                        mock.patch.object(review_transport.admission, "retry", return_value=None), \
+                        mock.patch.object(review_transport.admission, "key_digest", return_value="key"), \
+                        mock.patch.object(review_transport, "provision", side_effect=provision), \
+                        mock.patch.object(review_transport, "target_authorized", side_effect=authorize), \
+                        mock.patch.object(review_transport, "default_branch_for", return_value="main"), \
+                        mock.patch.object(review_transport, "clone_for", return_value=Path("/clone")), \
+                        mock.patch.object(review_transport.author_snapshot, "git", return_value=b""), \
+                        mock.patch.object(review_transport, "profile", return_value={}), \
+                        mock.patch.object(review_transport, "resolve", return_value={}), \
+                        mock.patch.object(review_transport, "history_projection", return_value={"repeat": False}), \
+                        mock.patch.object(review_transport.operation, "validate"), \
+                        mock.patch.object(review_transport.admission, "admit",
+                                          side_effect=RuntimeError("admitted")):
+                    if allowed:
+                        with self.assertRaisesRegex(RuntimeError, "admitted"):
+                            review_transport.handle("ignored", runner, principal="developer", policy=policy)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "target branch denied"):
+                            review_transport.handle("ignored", runner, principal="developer", policy=policy)
+                self.assertEqual(order[:2], ["provision", "authorize"])
+
 
 class ProvisionTests(unittest.TestCase):
     def _runner(self, td, repos=()):

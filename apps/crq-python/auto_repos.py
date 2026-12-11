@@ -195,7 +195,10 @@ def refresh(runner, dry=False, force=False):
         by_name.setdefault(name, []).append((slug, branch))
     wanted = []
     for name in sorted(by_name):
-        candidates = sorted(by_name[name])
+        # An existing catalog entry keeps its clone and floor across a name
+        # collision; only a fresh name falls back to the slug order.
+        candidates = sorted(by_name[name],
+                            key=lambda item: (repo_registry._identity(item[0]) not in old, item[0]))
         wanted.append(candidates[0])
         for loser in candidates[1:]:
             log.append(f"auto discovery {loser[0]}: name collision; using {candidates[0][0]}")
