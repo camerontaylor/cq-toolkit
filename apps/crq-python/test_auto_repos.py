@@ -26,7 +26,7 @@ ROWS = [
     {"full_name": "owner/stale", "default_branch": "main", "archived": False,
      "fork": False, "size": 10, "pushed_at": "2025-01-01T00:00:00Z"},
     {"full_name": "owner/empty", "default_branch": "main", "archived": False,
-     "fork": False, "size": 0, "pushed_at": "2026-12-10T00:00:00Z"},
+     "fork": False, "size": 0, "pushed_at": None},
     {"full_name": "owner/primary", "default_branch": "main", "archived": False,
      "fork": False, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"},
 ]
@@ -153,6 +153,15 @@ class RefreshTests(unittest.TestCase):
             self.assertTrue(all(e["pr"] for e in entries))
             self.assertTrue(all(e["findings"] == "none" for e in entries))
             self.assertTrue(any("auto discovery added" in line for line in log))
+
+    def test_a_size_zero_repository_with_commits_is_discovered(self):
+        rows = [{"full_name": "owner/new", "default_branch": "main", "archived": False,
+                 "fork": False, "size": 0, "pushed_at": "2026-12-10T00:00:00Z"}]
+        with tempfile.TemporaryDirectory() as td:
+            clone(td, "owner/new")
+            auto_repos.refresh(Runner(td, rows=rows))
+            entries = repo_registry.load_auto(Path(td) / auto_repos.CATALOG)
+            self.assertEqual([entry["repo"] for entry in entries], ["owner/new"])
 
     def test_missing_clone_is_deferred_at_the_cap(self):
         with tempfile.TemporaryDirectory() as td:

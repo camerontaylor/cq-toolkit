@@ -3691,17 +3691,6 @@ def tick(dry: bool = False, only: Optional[str] = None, ignore_quiet: bool = Fal
     # Open-PR enrollment per configured non-primary repo (docs/multi-repo.md
     # discovery pr); a no-op unless some repo enables it.
     log += pr_enroll.enroll(sys.modules[__name__], q, dry)
-    if only is None:
-        # Owner-wide catalog refresh: generated entries are merged at the next
-        # process start, so newly found repositories join discovery next tick.
-        # This runs after same-tick enrollment so retention sees and keeps the
-        # work those passes just admitted.
-        if not dry:
-            save_queue(q)
-        try:
-            log += auto_repos.refresh(sys.modules[__name__], dry)
-        except (ValueError, OSError, RuntimeError) as exc:
-            log.append("auto discovery failed: " + str(exc)[:200])
     pending_at_selection = any(i["state"] == "pending" for i in live_items(q))
     usage, reserved = read_slot_usage(q)
     has_coverage, global_gate, remaining = admit_available(q, usage, log, dry, only, ignore_quiet, reserved=reserved)
@@ -3719,6 +3708,16 @@ def tick(dry: bool = False, only: Optional[str] = None, ignore_quiet: bool = Fal
             isinstance(CONFIG.get("merged_discovery"), dict) and
             CONFIG["merged_discovery"].get("enabled") is True)))
         save_queue(q)
+    if only is None:
+        # Owner-wide catalog refresh: generated entries are merged at the next
+        # process start, so newly found repositories join discovery next tick.
+        # It runs after same-tick enrollment (retention sees that work) and
+        # after admission, status and heartbeat, so a hung clone cannot delay
+        # this tick's core effects.
+        try:
+            log += auto_repos.refresh(sys.modules[__name__], dry)
+        except (ValueError, OSError, RuntimeError) as exc:
+            log.append("auto discovery failed: " + str(exc)[:200])
     return log
 
 

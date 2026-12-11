@@ -60,7 +60,6 @@ def _repo_list(runner, owner):
                 "defaultBranchRef": {"name": branch} if isinstance(branch, str) else None,
                 "isArchived": raw.get("archived"),
                 "isFork": raw.get("fork"),
-                "isEmpty": raw.get("size") == 0,
                 "pushedAt": raw.get("pushed_at")})
     return rows
 
@@ -162,7 +161,7 @@ def refresh(runner, dry=False, force=False):
             identity = repo_registry._identity(slug)
             if not identity or identity == primary or identity in configured or identity in excluded:
                 continue
-            if row.get("isArchived") or row.get("isFork") or row.get("isEmpty"):
+            if row.get("isArchived") or row.get("isFork"):
                 continue
             pushed = _pushed_at(row)
             if pushed is None or pushed < cutoff:
