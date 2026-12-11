@@ -59,11 +59,11 @@ class DefaultBranchTests(unittest.TestCase):
     def test_a_non_origin_symbolic_ref_is_refused(self):
         def fake_git(cwd, *args):
             if args[:2] == ("ls-remote", "--symref"):
-                return b""
+                raise OSError("offline")
             if args == ("remote", "set-head", "origin", "--auto"):
                 return b""
             if args[0] == "symbolic-ref":
-                return b"HEAD\n"
+                return b"upstream/main\n"
             raise AssertionError(args)
 
         with tempfile.TemporaryDirectory() as td, \
@@ -73,7 +73,7 @@ class DefaultBranchTests(unittest.TestCase):
     def test_a_dangling_remote_branch_is_refused(self):
         def fake_git(cwd, *args):
             if args[:2] == ("ls-remote", "--symref"):
-                return b""
+                raise OSError("offline")
             if args == ("remote", "set-head", "origin", "--auto"):
                 return b""
             if args[0] == "symbolic-ref":

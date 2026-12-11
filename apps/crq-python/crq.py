@@ -3563,13 +3563,6 @@ def tick(dry: bool = False, only: Optional[str] = None, ignore_quiet: bool = Fal
         return ["runner disabled for host handover"]
     q = load_queue(persist_compaction=not dry)
     fetch()
-    if only is None:
-        # Owner-wide catalog refresh: generated entries are merged at the next
-        # process start, so newly found repositories join discovery next tick.
-        try:
-            log += auto_repos.refresh(sys.modules[__name__], dry)
-        except (ValueError, OSError, RuntimeError) as exc:
-            log.append("auto discovery failed: " + str(exc)[:200])
     if not dry:
         operation = "publication-request"
         try:
@@ -3698,6 +3691,17 @@ def tick(dry: bool = False, only: Optional[str] = None, ignore_quiet: bool = Fal
     # Open-PR enrollment per configured non-primary repo (docs/multi-repo.md
     # discovery pr); a no-op unless some repo enables it.
     log += pr_enroll.enroll(sys.modules[__name__], q, dry)
+    if only is None:
+        # Owner-wide catalog refresh: generated entries are merged at the next
+        # process start, so newly found repositories join discovery next tick.
+        # This runs after same-tick enrollment so retention sees and keeps the
+        # work those passes just admitted.
+        if not dry:
+            save_queue(q)
+        try:
+            log += auto_repos.refresh(sys.modules[__name__], dry)
+        except (ValueError, OSError, RuntimeError) as exc:
+            log.append("auto discovery failed: " + str(exc)[:200])
     pending_at_selection = any(i["state"] == "pending" for i in live_items(q))
     usage, reserved = read_slot_usage(q)
     has_coverage, global_gate, remaining = admit_available(q, usage, log, dry, only, ignore_quiet, reserved=reserved)

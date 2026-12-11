@@ -132,8 +132,18 @@ def refresh(runner, dry=False, force=False):
     configured_entries = repo_registry.parse(getattr(runner, "CONFIG", {}))
     configured = {repo_registry._identity(entry["repo"]) for entry in configured_entries}
     configured_names = {repo_registry._identity(entry["name"]) for entry in configured_entries}
+    configured_names.add(repo_registry._identity(runner.REPO.split("/", 1)[1]))
     excluded = {repo_registry._identity(repo) for repo in cfg["exclude"]}
     primary = repo_registry._identity(runner.REPO)
+    pending = _pending_repos(runner)
+    # Retention below keeps a pending repository that discovery no longer
+    # admits. Its short name is therefore taken for the next start's
+    # `merge_auto`, even though it is not a candidate in this refresh.
+    reserved = {}
+    for identity, prior in old.items():
+        if identity in configured or identity == primary or identity not in pending:
+            continue
+        reserved.setdefault(repo_registry._identity(prior["repo"].split("/", 1)[1]), identity)
     cutoff = runner.now() - dt.timedelta(days=cfg["active_days"])
     log = []
     wanted = []
@@ -177,6 +187,10 @@ def refresh(runner, dry=False, force=False):
         if name in configured_names:
             log.append(f"auto discovery {slug}: name collision with a configured repository")
             continue
+        owner = reserved.get(name)
+        if owner is not None and owner != repo_registry._identity(slug):
+            log.append(f"auto discovery {slug}: name reserved by pending {owner}")
+            continue
         by_name.setdefault(name, []).append((slug, branch))
     wanted = []
     for name in sorted(by_name):
@@ -219,7 +233,6 @@ def refresh(runner, dry=False, force=False):
             "rank_tier": cfg["rank_tier"], "findings": cfg["findings"],
             "scan_extra_classes": cfg["scan_extra_classes"]})
     kept = {repo_registry._identity(entry["repo"]) for entry in entries}
-    pending = _pending_repos(runner)
     for identity, prior in old.items():
         if (identity in kept or identity in configured or identity == primary
                 or identity not in pending):
