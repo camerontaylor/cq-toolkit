@@ -88,13 +88,23 @@ def clone_url(runner, repo):
     return url[:at] + repo + url[at + len(runner.REPO):]
 
 
+def _advertised_default(clone):
+    """The remote's advertised default branch, without fetching its objects."""
+    out = author_snapshot.git(clone, "ls-remote", "--symref", "origin", "HEAD")
+    for line in out.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
+            return line[len("ref: refs/heads/"):-len("\tHEAD")] or None
+    return None
+
+
 def default_branch_for(runner, repo):
     """Default base branch for a repository, or None when it cannot be proved.
 
     Configured repositories and the primary read their declared default. An
-    unconfigured manual-review repository refreshes and reads its own
-    `origin/HEAD`, so a newly added repository needs no policy edit for its
-    default base and a remote default change is observed.
+    unconfigured manual-review repository asks the remote for its advertised
+    default, fetches that branch when needed, and only falls back to the local
+    `origin/HEAD` when the remote is unreachable.
     """
     if repo_registry.same_repo(repo, runner.REPO):
         return runtime_target.DEFAULT_BRANCH
@@ -102,9 +112,28 @@ def default_branch_for(runner, repo):
     if cfg is not None:
         return cfg.get("default_branch")
     clone = repo_registry.manual_clone(runner.STATE, repo)
-    # A clone's origin/HEAD is a local symbolic ref, stale after a remote
-    # default change; ask the remote before trusting it. A failed refresh keeps
-    # the last known local value, and policy allowances are checked first.
+    try:
+        branch = _advertised_default(clone)
+    except (author_snapshot.AuthorRefused, OSError):
+        branch = None
+    if branch:
+        if not repo_registry.BRANCH.fullmatch(branch):
+            return None
+        # A new default may not have a local tracking ref yet; fetch just that
+        # branch so `set-head` and later history reads can use it. A fetch
+        # failure does not hide the advertised name: it is still the remote's
+        # default and the review fetch may succeed later.
+        try:
+            author_snapshot.git(clone, "fetch", "--quiet", "origin",
+                                f"{branch}:refs/remotes/origin/{branch}")
+        except (author_snapshot.AuthorRefused, OSError):
+            pass
+        try:
+            author_snapshot.git(clone, "remote", "set-head", "origin", branch)
+        except (author_snapshot.AuthorRefused, OSError):
+            pass
+        return branch
+    # Offline fallback: the local symbolic ref is the last known default.
     try:
         author_snapshot.git(clone, "remote", "set-head", "origin", "--auto")
     except (author_snapshot.AuthorRefused, OSError):
@@ -125,6 +154,13 @@ def default_branch_for(runner, repo):
     return branch
 
 
+def target_authorized(runner, repo, target, policy_branches):
+    """Policy first, so an explicit allowance never spends a remote lookup."""
+    if repo_registry.target_allowed(policy_branches, None, target):
+        return True
+    return repo_registry.target_allowed(policy_branches, default_branch_for(runner, repo), target)
+
+
 def provision(runner, repo):
     """Make a clone available for a manual review of any repository.
 
@@ -136,11 +172,15 @@ def provision(runner, repo):
     """
     path = repo_registry.manual_clone(runner.STATE, repo)
     cfg = repo_registry.by_repo(getattr(runner, "REPOS", []), repo)
-    if cfg is not None and Path(cfg["clone"]) != path:
-        # A configured repository keeps its operator-provisioned clone; this
-        # path never relocates it.
-        return True
-    if cfg is None and repo_registry.same_repo(repo, runner.REPO):
+    if cfg is not None:
+        if Path(cfg["clone"]) != path:
+            # A configured repository keeps its operator-provisioned clone;
+            # this path never relocates it.
+            return True
+        if (path / ".git").exists():
+            # A linked worktree has a `.git` file, not a directory.
+            return True
+    elif repo_registry.same_repo(repo, runner.REPO):
         return True
     if path is None:
         return False
@@ -474,10 +514,10 @@ def handle(raw, runner, *, principal, policy):
         if result is None and not provision(runner, inputs["repo"]):
             return review_receipt.canonical(dict(v=1, action="observed", state="unsupported", reason="repo-unavailable"))
         # The operator list stays authoritative; a repository's own default
-        # branch needs no policy entry (and origin/HEAD is only readable after
-        # the clone exists, so this follows provision).
-        if not repo_registry.target_allowed(policy.get("branches", []),
-                                            default_branch_for(runner, inputs["repo"]), inputs["target"]):
+        # branch needs no policy entry. Check policy first so an explicit
+        # allowance never spends a remote lookup.
+        if not target_authorized(runner, inputs["repo"], inputs["target"],
+                                 policy.get("branches", [])):
             raise ValueError("target branch denied")
         if result is None:
             clone = clone_for(runner, inputs["repo"])

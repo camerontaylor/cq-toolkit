@@ -92,14 +92,18 @@ the entries discovery adds (configured entries keep their own filters).
   tick inside it spends no forge call.
 - `max_new_clones` (default 3) caps how many clone attempts one refresh may
   make, successful or failed; the rest are deferred to later refreshes. A
-  clone is made through the same transport as a manual review, so a failed
-  clone is deferred, never a half-provisioned entry.
+  persisted cursor rotates the starting point, so a repository that keeps
+  failing cannot starve the ones after it. A clone is made through the same
+  transport as a manual review, so a failed clone is deferred, never a
+  half-provisioned entry.
 - The owner listing is read across every REST page, so an owner with more than
-  200 repositories is enumerated in full; an org and a user use their own
-  endpoint. If any owner listing fails, the refresh keeps the previous catalog
-  (including floors) and logs the failure. A successful empty listing still
-  writes an empty catalog, so an authoritative removal is not confused with a
-  failed enumeration.
+  200 repositories is enumerated in full. An org uses its org endpoint; the
+  authenticated user uses `user/repos?affiliation=owner`, which includes
+  private repositories; another personal owner uses the public endpoint. If
+  any owner listing fails, the refresh keeps the previous catalog (including
+  floors) and logs the failure. A successful empty listing still writes an
+  empty catalog, so an authoritative removal is not confused with a failed
+  enumeration.
 - Entry fields mirror a configured repo (`discovery`, `floor`, `quiet_minutes`,
   path filters, `rank_tier`, `findings`, `scan_extra_classes`). The defaults
   are deliberately conservative: PR-only discovery, `findings: "none"`, and a
@@ -107,7 +111,9 @@ the entries discovery adds (configured entries keep their own filters).
 - A refresh only enumerates and clones. It never dispatches, writes the queue
   or files an issue; newly discovered entries join discovery on the next
   process start. `python3 crq.py auto-repos [--dry-run]` refreshes on demand
-  under the runner lock.
+  under the runner lock. It writes one JSON result to stdout and the
+  human-readable refresh lines to stderr; a disabled or no-op refresh still
+  writes a JSON result with an empty `lines` list.
 
 **Onboarding a new repository** needs no code change: create it under an
 `owners` entry, push, then either wait for the next natural tick or run

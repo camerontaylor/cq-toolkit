@@ -36,13 +36,15 @@ class Runner:
     REPO = "owner/primary"
     REPOS = []
 
-    def __init__(self, state, *, enabled=True, max_new_clones=2, rows=None, fail=False):
+    def __init__(self, state, *, enabled=True, max_new_clones=2, rows=None, fail=False, login="owner"):
         self.STATE = Path(state)
         self.CONFIG = {"quiet_minutes": 30, "auto_discovery": {
             "enabled": enabled, "owners": ["owner"], "exclude": ["owner/secret"],
             "max_new_clones": max_new_clones}}
         self.rows = ROWS if rows is None else rows
         self.fail = fail
+        self.login = login
+        self.endpoint = None
         self.calls = 0
 
     def gh_json(self, args):
@@ -51,7 +53,10 @@ class Runner:
             raise RuntimeError("forge unavailable")
         if args[:2] == ["api", "users/owner"]:
             return {"type": "User"}
+        if args[:2] == ["api", "user"]:
+            return {"login": self.login}
         if "--paginate" in args:
+            self.endpoint = args[-1]
             return [self.rows[i:i + 100] for i in range(0, len(self.rows), 100)]
         return self.rows
 
@@ -91,6 +96,22 @@ class ListingTests(unittest.TestCase):
             self.assertEqual(auto_repos._repo_list(runner, "owner"), [])
         self.assertEqual(runner.endpoint, "orgs/owner/repos?per_page=100")
 
+    def test_private_owner_uses_the_authenticated_inventory(self):
+        rows = [{"full_name": "owner/private", "private": True, "default_branch": "main",
+                 "archived": False, "fork": False, "size": 10,
+                 "pushed_at": "2026-12-10T00:00:00Z"}]
+        with tempfile.TemporaryDirectory() as td:
+            runner = Runner(td, rows=rows)
+            listed = auto_repos._repo_list(runner, "owner")
+        self.assertEqual([row["nameWithOwner"] for row in listed], ["owner/private"])
+        self.assertEqual(runner.endpoint, "user/repos?affiliation=owner&per_page=100")
+
+    def test_another_personal_owner_keeps_the_public_inventory(self):
+        with tempfile.TemporaryDirectory() as td:
+            runner = Runner(td, login="someone-else", rows=[])
+            self.assertEqual(auto_repos._repo_list(runner, "owner"), [])
+        self.assertEqual(runner.endpoint, "users/owner/repos?per_page=100&type=owner")
+
 
 class RefreshTests(unittest.TestCase):
     def test_dry_run_never_clones_or_writes(self):
@@ -99,7 +120,8 @@ class RefreshTests(unittest.TestCase):
             log = auto_repos.refresh(runner, dry=True)
             self.assertFalse((Path(td) / auto_repos.CATALOG).exists())
             self.assertTrue(any("would clone" in line for line in log))
-            self.assertEqual(runner.calls, 2)
+            self.assertEqual(runner.calls, 3)
+            self.assertFalse((Path(td) / auto_repos.CURSOR).exists())
 
     def test_active_non_fork_repositories_join_the_catalog(self):
         with tempfile.TemporaryDirectory() as td:
@@ -131,6 +153,23 @@ class RefreshTests(unittest.TestCase):
                 log = auto_repos.refresh(runner)
             self.assertEqual(provision.call_count, 1)
             self.assertTrue(any("deferred" in line for line in log))
+
+    def test_deferred_attempts_rotate_between_refreshes(self):
+        with tempfile.TemporaryDirectory() as td:
+            runner = Runner(td, max_new_clones=1)
+            attempts = []
+
+            def fail(runner, slug):
+                attempts.append(slug)
+                return False
+
+            with mock.patch.object(review_transport, "provision", side_effect=fail):
+                auto_repos.refresh(runner)
+                path = Path(td) / auto_repos.CATALOG
+                old = time.time() - 3600
+                os.utime(path, (old, old))
+                auto_repos.refresh(runner)
+            self.assertEqual(attempts, ["owner/agents", "owner/jcode"])
 
     def test_failed_owner_keeps_the_prior_catalog(self):
         with tempfile.TemporaryDirectory() as td:

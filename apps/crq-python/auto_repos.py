@@ -8,17 +8,32 @@ filters them and clones the missing ones; it never dispatches a review, writes
 the queue or files an issue.
 """
 import datetime as dt
+import json
 import time
 from pathlib import Path
 
 import repo_registry
 
 CATALOG = "auto-repos.json"
+CURSOR = "auto-repos-cursor.json"
 
 
-def _owner_kind(runner, owner):
+def _owner_endpoint(runner, owner):
+    """Inventory endpoint for an owner, including the caller's private repos.
+
+    `users/{owner}/repos` is public-only even when authenticated, so a personal
+    owner's private repositories would never be discovered. The authenticated
+    user's own inventory comes from `user/repos?affiliation=owner`; an org and
+    another user keep their own endpoints.
+    """
     info = runner.gh_json(["api", f"users/{owner}"])
-    return "orgs" if isinstance(info, dict) and info.get("type") == "Organization" else "users"
+    if isinstance(info, dict) and info.get("type") == "Organization":
+        return f"orgs/{owner}/repos?per_page=100"
+    me = runner.gh_json(["api", "user"])
+    login = me.get("login") if isinstance(me, dict) else None
+    if isinstance(login, str) and login.casefold() == owner.casefold():
+        return "user/repos?affiliation=owner&per_page=100"
+    return f"users/{owner}/repos?per_page=100&type=owner"
 
 
 def _repo_list(runner, owner):
@@ -27,28 +42,36 @@ def _repo_list(runner, owner):
     `gh repo list` has no cursor, and its `--limit` truncates, so a fixed limit
     cannot satisfy an owner larger than it. `gh api --paginate --slurp` reads
     all pages; the rows are mapped here because `--slurp` cannot combine with
-    `--jq`. An org and a user need different endpoints, and a private org
-    repository is only visible through the org endpoint.
+    `--jq`.
     """
-    kind = _owner_kind(runner, owner)
-    endpoint = f"{kind}/{owner}/repos?per_page=100"
-    if kind == "users":
-        endpoint += "&type=owner"
+    endpoint = _owner_endpoint(runner, owner)
     pages = runner.gh_json(["api", "--paginate", "--slurp", endpoint])
     rows = []
     for page in pages if isinstance(pages, list) else []:
         for raw in page if isinstance(page, list) else []:
             if not isinstance(raw, dict):
                 continue
+            slug = raw.get("full_name")
+            if not isinstance(slug, str) or slug.split("/", 1)[0].casefold() != owner.casefold():
+                continue
             branch = raw.get("default_branch")
             rows.append({
-                "nameWithOwner": raw.get("full_name"),
+                "nameWithOwner": slug,
                 "defaultBranchRef": {"name": branch} if isinstance(branch, str) else None,
                 "isArchived": raw.get("archived"),
                 "isFork": raw.get("fork"),
                 "isEmpty": raw.get("size") == 0,
                 "pushedAt": raw.get("pushed_at")})
     return rows
+
+
+def _read_cursor(path):
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return 0
+    next_value = value.get("next") if isinstance(value, dict) else None
+    return next_value if type(next_value) is int and next_value >= 0 else 0
 
 
 def _pushed_at(row):
@@ -122,7 +145,12 @@ def refresh(runner, dry=False):
         return log
     entries = []
     attempts = 0
-    for slug, branch in sorted(wanted):
+    order = sorted(wanted)
+    start = _read_cursor(Path(runner.STATE) / CURSOR) % len(order) if order else 0
+    next_index = start
+    if order:
+        order = order[start:] + order[:start]
+    for offset, (slug, branch) in enumerate(order):
         clone = repo_registry.manual_clone(runner.STATE, slug)
         if clone is None:
             continue
@@ -134,6 +162,7 @@ def refresh(runner, dry=False):
                 log.append(f"auto discovery {slug}: clone deferred to a later refresh")
                 continue
             attempts += 1
+            next_index = (start + offset + 1) % len(order)
             import review_transport  # local import: provisioning imports this module's caller
             if not review_transport.provision(runner, slug) or not (clone / ".git").is_dir():
                 log.append(f"auto discovery {slug}: clone unavailable")
@@ -149,6 +178,7 @@ def refresh(runner, dry=False):
             "scan_extra_classes": cfg["scan_extra_classes"]})
     if not dry:
         import repair_tick
+        repair_tick.atomic(Path(runner.STATE) / CURSOR, {"next": next_index})
         repair_tick.atomic(path, entries)
     added = [entry["repo"] for entry in entries
              if repo_registry._identity(entry["repo"]) not in old]

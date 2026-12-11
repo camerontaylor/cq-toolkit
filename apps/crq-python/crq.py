@@ -4206,8 +4206,11 @@ def main() -> int:
         def catalog():
             return auto_repos.refresh(sys.modules[__name__], args.dry_run)
         out = with_lock(catalog, lock_wait=90)
+        result = {"command": "auto-repos", "dry_run": args.dry_run,
+                  "ok": out is not None, "lines": out or []}
+        print(json.dumps(result, sort_keys=True))
         for line in out or []:
-            print(line)
+            print(line, file=sys.stderr)
         if out is None:
             return 3
     elif args.cmd in ("tick", "start"):

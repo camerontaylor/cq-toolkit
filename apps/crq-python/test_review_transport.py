@@ -23,6 +23,8 @@ class DefaultBranchTests(unittest.TestCase):
 
         def fake_git(cwd, *args):
             calls.append(args)
+            if args[:2] == ("ls-remote", "--symref"):
+                return b""
             if args == ("remote", "set-head", "origin", "--auto"):
                 return b""
             if args[0] == "symbolic-ref":
@@ -34,10 +36,13 @@ class DefaultBranchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, \
                 mock.patch.object(review_transport.author_snapshot, "git", side_effect=fake_git):
             self.assertEqual(review_transport.default_branch_for(Runner(td), "other/repo"), "trunk")
-        self.assertEqual(calls[0], ("remote", "set-head", "origin", "--auto"))
+        self.assertEqual(calls[0][:2], ("ls-remote", "--symref"))
+        self.assertIn(("remote", "set-head", "origin", "--auto"), calls)
 
     def test_failed_refresh_falls_back_to_the_local_head(self):
         def fake_git(cwd, *args):
+            if args[:2] == ("ls-remote", "--symref"):
+                return b""
             if args == ("remote", "set-head", "origin", "--auto"):
                 raise review_transport.author_snapshot.AuthorRefused("offline")
             if args[0] == "symbolic-ref":
@@ -52,6 +57,8 @@ class DefaultBranchTests(unittest.TestCase):
 
     def test_a_non_origin_symbolic_ref_is_refused(self):
         def fake_git(cwd, *args):
+            if args[:2] == ("ls-remote", "--symref"):
+                return b""
             if args == ("remote", "set-head", "origin", "--auto"):
                 return b""
             if args[0] == "symbolic-ref":
@@ -64,6 +71,8 @@ class DefaultBranchTests(unittest.TestCase):
 
     def test_a_dangling_remote_branch_is_refused(self):
         def fake_git(cwd, *args):
+            if args[:2] == ("ls-remote", "--symref"):
+                return b""
             if args == ("remote", "set-head", "origin", "--auto"):
                 return b""
             if args[0] == "symbolic-ref":
@@ -73,6 +82,45 @@ class DefaultBranchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, \
                 mock.patch.object(review_transport.author_snapshot, "git", side_effect=fake_git):
             self.assertIsNone(review_transport.default_branch_for(Runner(td), "other/repo"))
+
+    def test_an_advertised_default_is_fetched_before_origin_head(self):
+        calls = []
+
+        def fake_git(cwd, *args):
+            calls.append(args)
+            if args[:2] == ("ls-remote", "--symref"):
+                return b"ref: refs/heads/trunk\tHEAD\nsha\tHEAD\n"
+            if args[0] == "fetch":
+                return b""
+            if args[:2] == ("remote", "set-head"):
+                return b""
+            raise AssertionError(args)
+
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(review_transport.author_snapshot, "git", side_effect=fake_git):
+            self.assertEqual(review_transport.default_branch_for(Runner(td), "other/repo"), "trunk")
+        self.assertEqual(calls[1][:3], ("fetch", "--quiet", "origin"))
+
+    def test_an_advertised_default_survives_a_failed_fetch(self):
+        def fake_git(cwd, *args):
+            if args[:2] == ("ls-remote", "--symref"):
+                return b"ref: refs/heads/trunk\tHEAD\n"
+            if args[0] == "fetch":
+                raise review_transport.author_snapshot.AuthorRefused("offline")
+            if args[:2] == ("remote", "set-head"):
+                return b""
+            raise AssertionError(args)
+
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(review_transport.author_snapshot, "git", side_effect=fake_git):
+            self.assertEqual(review_transport.default_branch_for(Runner(td), "other/repo"), "trunk")
+
+    def test_policy_allowance_skips_the_default_lookup(self):
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(review_transport, "default_branch_for") as lookup:
+            self.assertTrue(review_transport.target_authorized(
+                Runner(td), "other/repo", "release", ["release"]))
+        lookup.assert_not_called()
 
 
 class ProvisionTests(unittest.TestCase):
@@ -112,6 +160,16 @@ class ProvisionTests(unittest.TestCase):
     def test_a_configured_custom_clone_is_never_relocated(self):
         with tempfile.TemporaryDirectory() as td:
             runner = self._runner(td, [{"repo": "other/repo", "clone": "/nonexistent/other"}])
+            with mock.patch.object(review_transport.subprocess, "run") as run:
+                self.assertTrue(review_transport.provision(runner, "other/repo"))
+            run.assert_not_called()
+
+    def test_a_configured_worktree_at_the_manual_path_is_usable(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = repo_registry.manual_clone(td, "other/repo")
+            path.mkdir(parents=True)
+            (path / ".git").write_text("gitdir: /elsewhere\n")
+            runner = self._runner(td, [{"repo": "other/repo", "clone": str(path)}])
             with mock.patch.object(review_transport.subprocess, "run") as run:
                 self.assertTrue(review_transport.provision(runner, "other/repo"))
             run.assert_not_called()
