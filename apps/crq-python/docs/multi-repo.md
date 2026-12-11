@@ -66,7 +66,8 @@ Per-repo entries stay the explicit path, but a fleet host can review any
 repository the owner creates without editing config or code. The optional
 block names owners to enumerate; the runner writes a generated catalog
 (`state/auto-repos.json`) and merges it after `repos` at start-up, so a
-configured entry always wins and removing the block restores the static list.
+configured entry always wins and removing the block (or setting `enabled`
+false) restores the static list.
 
 ```json
 {"auto_discovery": {
@@ -89,10 +90,16 @@ the entries discovery adds (configured entries keep their own filters).
   primary repo and anything in `repos`.
 - `refresh_minutes` (default 60) is the catalog mtime freshness window; a
   tick inside it spends no forge call.
-- `max_new_clones` (default 3) caps how many clones one refresh may create;
-  the rest are deferred to later refreshes. A clone is made through the same
-  transport as a manual review, so a failed clone is deferred, never a
-  half-provisioned entry.
+- `max_new_clones` (default 3) caps how many clone attempts one refresh may
+  make, successful or failed; the rest are deferred to later refreshes. A
+  clone is made through the same transport as a manual review, so a failed
+  clone is deferred, never a half-provisioned entry.
+- The owner listing is read across every REST page, so an owner with more than
+  200 repositories is enumerated in full; an org and a user use their own
+  endpoint. If any owner listing fails, the refresh keeps the previous catalog
+  (including floors) and logs the failure. A successful empty listing still
+  writes an empty catalog, so an authoritative removal is not confused with a
+  failed enumeration.
 - Entry fields mirror a configured repo (`discovery`, `floor`, `quiet_minutes`,
   path filters, `rank_tier`, `findings`, `scan_extra_classes`). The defaults
   are deliberately conservative: PR-only discovery, `findings: "none"`, and a

@@ -223,6 +223,20 @@ class AutoDiscoveryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             repo_registry.parse({"repo": PRIMARY, "auto_discovery": {"owners": []}})
 
+    def test_catalog_is_ignored_without_an_enabled_block(self):
+        import json, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "auto.json"
+            path.write_text(json.dumps([entry()]))
+            configured = repo_registry.parse({"repo": PRIMARY})
+            self.assertEqual(repo_registry.configured_with_auto({"repo": PRIMARY}, path), configured)
+            disabled = {"repo": PRIMARY, "auto_discovery": {"enabled": False, "owners": ["camerontaylor"]}}
+            self.assertEqual(repo_registry.configured_with_auto(disabled, path), configured)
+            enabled = {"repo": PRIMARY, "auto_discovery": {"enabled": True, "owners": ["camerontaylor"]}}
+            self.assertEqual([cfg["repo"] for cfg in repo_registry.configured_with_auto(enabled, path)],
+                             ["camerontaylor/infra"])
+
     def test_load_auto_skips_unreadable_and_foreign_rows(self):
         import json, tempfile
         from pathlib import Path

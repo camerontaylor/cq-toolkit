@@ -1,0 +1,131 @@
+"""review_transport: origin/HEAD refresh and generated-clone repair."""
+from pathlib import Path
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+import repo_registry
+import review_transport
+
+
+class Runner:
+    REPO = "owner/primary"
+
+    def __init__(self, state, repos=()):
+        self.STATE = Path(state)
+        self.REPOS = list(repos)
+
+
+class DefaultBranchTests(unittest.TestCase):
+    def test_origin_head_is_refreshed_before_it_is_read(self):
+        calls = []
+
+        def fake_git(cwd, *args):
+            calls.append(args)
+            if args == ("remote", "set-head", "origin", "--auto"):
+                return b""
+            if args[0] == "symbolic-ref":
+                return b"origin/trunk\n"
+            if args[0] == "rev-parse":
+                return b"sha\n"
+            raise AssertionError(args)
+
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(review_transport.author_snapshot, "git", side_effect=fake_git):
+            self.assertEqual(review_transport.default_branch_for(Runner(td), "other/repo"), "trunk")
+        self.assertEqual(calls[0], ("remote", "set-head", "origin", "--auto"))
+
+    def test_failed_refresh_falls_back_to_the_local_head(self):
+        def fake_git(cwd, *args):
+            if args == ("remote", "set-head", "origin", "--auto"):
+                raise review_transport.author_snapshot.AuthorRefused("offline")
+            if args[0] == "symbolic-ref":
+                return b"origin/main\n"
+            if args[0] == "rev-parse":
+                return b"sha\n"
+            raise AssertionError(args)
+
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(review_transport.author_snapshot, "git", side_effect=fake_git):
+            self.assertEqual(review_transport.default_branch_for(Runner(td), "other/repo"), "main")
+
+    def test_a_non_origin_symbolic_ref_is_refused(self):
+        def fake_git(cwd, *args):
+            if args == ("remote", "set-head", "origin", "--auto"):
+                return b""
+            if args[0] == "symbolic-ref":
+                return b"HEAD\n"
+            raise AssertionError(args)
+
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(review_transport.author_snapshot, "git", side_effect=fake_git):
+            self.assertIsNone(review_transport.default_branch_for(Runner(td), "other/repo"))
+
+    def test_a_dangling_remote_branch_is_refused(self):
+        def fake_git(cwd, *args):
+            if args == ("remote", "set-head", "origin", "--auto"):
+                return b""
+            if args[0] == "symbolic-ref":
+                return b"origin/gone\n"
+            raise review_transport.author_snapshot.AuthorRefused("missing")
+
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(review_transport.author_snapshot, "git", side_effect=fake_git):
+            self.assertIsNone(review_transport.default_branch_for(Runner(td), "other/repo"))
+
+
+class ProvisionTests(unittest.TestCase):
+    def _runner(self, td, repos=()):
+        return SimpleNamespace(STATE=Path(td), REPO="owner/primary", CLONE=Path(td) / "primary",
+                               REPOS=list(repos))
+
+    @staticmethod
+    def _fake_git(cwd, *args):
+        if args[:2] == ("remote", "get-url"):
+            return b"https://github.com/owner/primary"
+        raise AssertionError(args)
+
+    def test_a_generated_entry_with_a_missing_clone_is_recreated(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = repo_registry.manual_clone(td, "other/repo")
+            runner = self._runner(td, [{"repo": "other/repo", "clone": str(path)}])
+
+            def fake_run(argv, **kwargs):
+                (Path(argv[-1]) / ".git").mkdir(parents=True)
+                return SimpleNamespace(returncode=0)
+
+            with mock.patch.object(review_transport.author_snapshot, "git", side_effect=self._fake_git), \
+                    mock.patch.object(review_transport.subprocess, "run", side_effect=fake_run):
+                self.assertTrue(review_transport.provision(runner, "other/repo"))
+            self.assertTrue((path / ".git").is_dir())
+
+    def test_a_generated_entry_with_a_clone_is_used_without_git(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = repo_registry.manual_clone(td, "other/repo")
+            (path / ".git").mkdir(parents=True)
+            runner = self._runner(td, [{"repo": "other/repo", "clone": str(path)}])
+            with mock.patch.object(review_transport.subprocess, "run") as run:
+                self.assertTrue(review_transport.provision(runner, "other/repo"))
+            run.assert_not_called()
+
+    def test_a_configured_custom_clone_is_never_relocated(self):
+        with tempfile.TemporaryDirectory() as td:
+            runner = self._runner(td, [{"repo": "other/repo", "clone": "/nonexistent/other"}])
+            with mock.patch.object(review_transport.subprocess, "run") as run:
+                self.assertTrue(review_transport.provision(runner, "other/repo"))
+            run.assert_not_called()
+
+    def test_the_primary_needs_no_clone(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertTrue(review_transport.provision(self._runner(td), "owner/primary"))
+
+    def test_a_malformed_slug_is_refused_without_git(self):
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(review_transport.subprocess, "run") as run:
+                self.assertFalse(review_transport.provision(self._runner(td), "../x"))
+            run.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

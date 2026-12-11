@@ -1,30 +1,34 @@
 """auto_repos: owner-wide catalog refresh without dispatch (docs/multi-repo.md)."""
 import datetime as dt
 import json
+import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 import auto_repos
 import repo_registry
+import review_transport
 
 ROWS = [
-    {"nameWithOwner": "owner/agents", "defaultBranchRef": {"name": "main"},
-     "isArchived": False, "isFork": False, "isEmpty": False, "pushedAt": "2026-12-10T00:00:00Z"},
-    {"nameWithOwner": "owner/jcode", "defaultBranchRef": {"name": "custom"},
-     "isArchived": False, "isFork": False, "isEmpty": False, "pushedAt": "2026-12-09T00:00:00Z"},
-    {"nameWithOwner": "owner/secret", "defaultBranchRef": {"name": "main"},
-     "isArchived": False, "isFork": False, "isEmpty": False, "pushedAt": "2026-12-10T00:00:00Z"},
-    {"nameWithOwner": "owner/forked", "defaultBranchRef": {"name": "main"},
-     "isArchived": False, "isFork": True, "isEmpty": False, "pushedAt": "2026-12-10T00:00:00Z"},
-    {"nameWithOwner": "owner/archived", "defaultBranchRef": {"name": "main"},
-     "isArchived": True, "isFork": False, "isEmpty": False, "pushedAt": "2026-12-10T00:00:00Z"},
-    {"nameWithOwner": "owner/stale", "defaultBranchRef": {"name": "main"},
-     "isArchived": False, "isFork": False, "isEmpty": False, "pushedAt": "2025-01-01T00:00:00Z"},
-    {"nameWithOwner": "owner/empty", "defaultBranchRef": {"name": "main"},
-     "isArchived": False, "isFork": False, "isEmpty": True, "pushedAt": "2026-12-10T00:00:00Z"},
-    {"nameWithOwner": "owner/primary", "defaultBranchRef": {"name": "main"},
-     "isArchived": False, "isFork": False, "isEmpty": False, "pushedAt": "2026-12-10T00:00:00Z"},
+    {"full_name": "owner/agents", "default_branch": "main", "archived": False,
+     "fork": False, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"},
+    {"full_name": "owner/jcode", "default_branch": "custom", "archived": False,
+     "fork": False, "size": 10, "pushed_at": "2026-12-09T00:00:00Z"},
+    {"full_name": "owner/secret", "default_branch": "main", "archived": False,
+     "fork": False, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"},
+    {"full_name": "owner/forked", "default_branch": "main", "archived": False,
+     "fork": True, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"},
+    {"full_name": "owner/archived", "default_branch": "main", "archived": True,
+     "fork": False, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"},
+    {"full_name": "owner/stale", "default_branch": "main", "archived": False,
+     "fork": False, "size": 10, "pushed_at": "2025-01-01T00:00:00Z"},
+    {"full_name": "owner/empty", "default_branch": "main", "archived": False,
+     "fork": False, "size": 0, "pushed_at": "2026-12-10T00:00:00Z"},
+    {"full_name": "owner/primary", "default_branch": "main", "archived": False,
+     "fork": False, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"},
 ]
 
 
@@ -32,16 +36,23 @@ class Runner:
     REPO = "owner/primary"
     REPOS = []
 
-    def __init__(self, state, *, enabled=True, max_new_clones=2, rows=None):
+    def __init__(self, state, *, enabled=True, max_new_clones=2, rows=None, fail=False):
         self.STATE = Path(state)
         self.CONFIG = {"quiet_minutes": 30, "auto_discovery": {
             "enabled": enabled, "owners": ["owner"], "exclude": ["owner/secret"],
             "max_new_clones": max_new_clones}}
         self.rows = ROWS if rows is None else rows
+        self.fail = fail
         self.calls = 0
 
     def gh_json(self, args):
         self.calls += 1
+        if self.fail:
+            raise RuntimeError("forge unavailable")
+        if args[:2] == ["api", "users/owner"]:
+            return {"type": "User"}
+        if "--paginate" in args:
+            return [self.rows[i:i + 100] for i in range(0, len(self.rows), 100)]
         return self.rows
 
     def now(self):
@@ -57,6 +68,30 @@ def clone(state, slug):
     return path
 
 
+class ListingTests(unittest.TestCase):
+    def test_listing_reads_every_page(self):
+        rows = [{"full_name": f"owner/repo-{i}", "default_branch": "main", "archived": False,
+                 "fork": False, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"}
+                for i in range(201)]
+        with tempfile.TemporaryDirectory() as td:
+            listed = auto_repos._repo_list(Runner(td, rows=rows), "owner")
+        self.assertEqual(len(listed), 201)
+        self.assertEqual(listed[-1]["nameWithOwner"], "owner/repo-200")
+
+    def test_organization_endpoint_is_used_for_an_org(self):
+        class OrgRunner(Runner):
+            def gh_json(self, args):
+                self.calls += 1
+                if args[:2] == ["api", "users/owner"]:
+                    return {"type": "Organization"}
+                self.endpoint = args[-1]
+                return [[]]
+        with tempfile.TemporaryDirectory() as td:
+            runner = OrgRunner(td)
+            self.assertEqual(auto_repos._repo_list(runner, "owner"), [])
+        self.assertEqual(runner.endpoint, "orgs/owner/repos?per_page=100")
+
+
 class RefreshTests(unittest.TestCase):
     def test_dry_run_never_clones_or_writes(self):
         with tempfile.TemporaryDirectory() as td:
@@ -64,7 +99,7 @@ class RefreshTests(unittest.TestCase):
             log = auto_repos.refresh(runner, dry=True)
             self.assertFalse((Path(td) / auto_repos.CATALOG).exists())
             self.assertTrue(any("would clone" in line for line in log))
-            self.assertEqual(runner.calls, 1)
+            self.assertEqual(runner.calls, 2)
 
     def test_active_non_fork_repositories_join_the_catalog(self):
         with tempfile.TemporaryDirectory() as td:
@@ -88,6 +123,26 @@ class RefreshTests(unittest.TestCase):
             entries = repo_registry.load_auto(Path(td) / auto_repos.CATALOG)
             self.assertEqual([e["repo"] for e in entries], ["owner/agents"])
             self.assertTrue(any("deferred" in line for line in log))
+
+    def test_failed_clone_attempts_count_against_the_cap(self):
+        with tempfile.TemporaryDirectory() as td:
+            runner = Runner(td, max_new_clones=1)
+            with mock.patch.object(review_transport, "provision", return_value=False) as provision:
+                log = auto_repos.refresh(runner)
+            self.assertEqual(provision.call_count, 1)
+            self.assertTrue(any("deferred" in line for line in log))
+
+    def test_failed_owner_keeps_the_prior_catalog(self):
+        with tempfile.TemporaryDirectory() as td:
+            clone(td, "owner/agents")
+            path = Path(td) / auto_repos.CATALOG
+            auto_repos.refresh(Runner(td, max_new_clones=0))
+            before = path.read_text()
+            old = time.time() - 3600
+            os.utime(path, (old, old))
+            log = auto_repos.refresh(Runner(td, max_new_clones=0, fail=True))
+            self.assertEqual(path.read_text(), before)
+            self.assertTrue(any("inventory incomplete" in line for line in log))
 
     def test_fresh_catalog_skips_the_forge(self):
         with tempfile.TemporaryDirectory() as td:
@@ -129,9 +184,25 @@ class RefreshTests(unittest.TestCase):
                 "repo": "owner/agents", "clone": str(clone(td, "owner/agents")),
                 "default_branch": "main", "floor": "2020-01-01T00:00:00Z",
                 "findings": "none"}]))
-            auto_repos.refresh(Runner(td))
+            old = time.time() - 3600
+            os.utime(path, (old, old))
+            runner = Runner(td, max_new_clones=0)
+            auto_repos.refresh(runner)
+            self.assertGreater(runner.calls, 0)
             entries = repo_registry.load_auto(path)
             self.assertEqual(entries[0]["floor"], "2020-01-01T00:00:00Z")
+
+    def test_an_eligible_repository_beyond_the_first_page_is_catalogued(self):
+        rows = [{"full_name": f"owner/repo-{i}", "default_branch": "main", "archived": True,
+                 "fork": False, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"}
+                for i in range(200)]
+        rows.append({"full_name": "owner/repo-200", "default_branch": "main", "archived": False,
+                     "fork": False, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"})
+        with tempfile.TemporaryDirectory() as td:
+            clone(td, "owner/repo-200")
+            auto_repos.refresh(Runner(td, rows=rows, max_new_clones=0))
+            entries = repo_registry.load_auto(Path(td) / auto_repos.CATALOG)
+            self.assertEqual([e["repo"] for e in entries], ["owner/repo-200"])
 
 
 if __name__ == "__main__":

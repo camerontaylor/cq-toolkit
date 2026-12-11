@@ -237,6 +237,20 @@ def merge_auto(configured: List[Dict[str, Any]], auto: List[Dict[str, Any]]) -> 
     return merged
 
 
+def configured_with_auto(config: Dict[str, Any], catalog: Any) -> List[Dict[str, Any]]:
+    """The configured list, plus the generated catalog only while enabled.
+
+    Disabling or removing `auto_discovery` must restore the static list at the
+    next start; otherwise a stale catalog keeps enrolling repositories after
+    the operator turned discovery off.
+    """
+    repos = parse(config)
+    auto = parse_auto(config)
+    if auto is not None and auto["enabled"]:
+        return merge_auto(repos, load_auto(catalog))
+    return repos
+
+
 def by_repo(repos: List[Dict[str, Any]], slug: Optional[str]) -> Optional[Dict[str, Any]]:
     if not slug:
         return None

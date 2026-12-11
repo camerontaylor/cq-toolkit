@@ -88,10 +88,9 @@ WT_ROOT = Path(CONFIG["worktree_root"])
 WT_PREFIX = CONFIG["worktree_prefix"]
 REPO = CONFIG["repo"]
 # Non-primary reviewed repositories ([] keeps single-repo behavior); docs/multi-repo.md.
-# Generated owner-wide discovery entries are appended after the configured ones;
-# a configured entry always wins, and an unreadable catalog is simply empty.
-REPOS = repo_registry.parse(CONFIG)
-REPOS = repo_registry.merge_auto(REPOS, repo_registry.load_auto(STATE / auto_repos.CATALOG))
+# The generated catalog is merged only while `auto_discovery` is enabled; a
+# configured entry always wins, and an unreadable catalog is simply empty.
+REPOS = repo_registry.configured_with_auto(CONFIG, STATE / auto_repos.CATALOG)
 
 
 def item_repo(item: Dict[str, Any]) -> str:

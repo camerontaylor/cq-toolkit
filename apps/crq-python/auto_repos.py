@@ -16,9 +16,39 @@ import repo_registry
 CATALOG = "auto-repos.json"
 
 
+def _owner_kind(runner, owner):
+    info = runner.gh_json(["api", f"users/{owner}"])
+    return "orgs" if isinstance(info, dict) and info.get("type") == "Organization" else "users"
+
+
 def _repo_list(runner, owner):
-    return runner.gh_json(["repo", "list", owner, "--limit", "200", "--json",
-                           "nameWithOwner,defaultBranchRef,isArchived,isFork,isEmpty,pushedAt"])
+    """Every repository the owner owns, across all REST pages.
+
+    `gh repo list` has no cursor, and its `--limit` truncates, so a fixed limit
+    cannot satisfy an owner larger than it. `gh api --paginate --slurp` reads
+    all pages; the rows are mapped here because `--slurp` cannot combine with
+    `--jq`. An org and a user need different endpoints, and a private org
+    repository is only visible through the org endpoint.
+    """
+    kind = _owner_kind(runner, owner)
+    endpoint = f"{kind}/{owner}/repos?per_page=100"
+    if kind == "users":
+        endpoint += "&type=owner"
+    pages = runner.gh_json(["api", "--paginate", "--slurp", endpoint])
+    rows = []
+    for page in pages if isinstance(pages, list) else []:
+        for raw in page if isinstance(page, list) else []:
+            if not isinstance(raw, dict):
+                continue
+            branch = raw.get("default_branch")
+            rows.append({
+                "nameWithOwner": raw.get("full_name"),
+                "defaultBranchRef": {"name": branch} if isinstance(branch, str) else None,
+                "isArchived": raw.get("archived"),
+                "isFork": raw.get("fork"),
+                "isEmpty": raw.get("size") == 0,
+                "pushedAt": raw.get("pushed_at")})
+    return rows
 
 
 def _pushed_at(row):
@@ -36,8 +66,10 @@ def refresh(runner, dry=False):
 
     `runner` is the crq module (or a test double with the same seams). The
     catalog's mtime is the refresh clock, so a process restart does not spend a
-    forge call. Clone failures and repositories beyond `max_new_clones` are
-    deferred, never added as half-provisioned entries.
+    forge call. An incomplete inventory never replaces the catalog: a failed
+    owner listing leaves every prior entry and floor in place. Clone attempts,
+    including failures, are bounded by `max_new_clones` so one slow repository
+    cannot postpone the tick's harvest for many clone timeouts.
     """
     cfg = repo_registry.parse_auto(getattr(runner, "CONFIG", {}))
     if cfg is None or not cfg["enabled"]:
@@ -58,13 +90,15 @@ def refresh(runner, dry=False):
     cutoff = runner.now() - dt.timedelta(days=cfg["active_days"])
     log = []
     wanted = []
+    failed = []
     for owner in cfg["owners"]:
         try:
             rows = _repo_list(runner, owner)
         except Exception as exc:
+            failed.append(owner)
             log.append(f"auto discovery {owner}: {str(exc)[:200]}")
             continue
-        for row in rows if isinstance(rows, list) else []:
+        for row in rows:
             if not isinstance(row, dict):
                 continue
             slug = row.get("nameWithOwner")
@@ -82,8 +116,12 @@ def refresh(runner, dry=False):
                 log.append(f"auto discovery {slug}: no usable default branch")
                 continue
             wanted.append((slug, branch))
+    if failed:
+        log.append("auto discovery inventory incomplete for "
+                   + ", ".join(failed) + "; catalog retained")
+        return log
     entries = []
-    new_clones = 0
+    attempts = 0
     for slug, branch in sorted(wanted):
         clone = repo_registry.manual_clone(runner.STATE, slug)
         if clone is None:
@@ -92,14 +130,14 @@ def refresh(runner, dry=False):
             if dry:
                 log.append(f"auto discovery {slug}: would clone")
                 continue
-            if new_clones >= cfg["max_new_clones"]:
+            if attempts >= cfg["max_new_clones"]:
                 log.append(f"auto discovery {slug}: clone deferred to a later refresh")
                 continue
+            attempts += 1
             import review_transport  # local import: provisioning imports this module's caller
-            if not review_transport.provision(runner, slug):
+            if not review_transport.provision(runner, slug) or not (clone / ".git").is_dir():
                 log.append(f"auto discovery {slug}: clone unavailable")
                 continue
-            new_clones += 1
         prior = old.get(repo_registry._identity(slug))
         entries.append({
             "repo": slug, "clone": str(clone), "default_branch": branch,

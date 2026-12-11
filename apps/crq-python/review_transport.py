@@ -92,8 +92,9 @@ def default_branch_for(runner, repo):
     """Default base branch for a repository, or None when it cannot be proved.
 
     Configured repositories and the primary read their declared default. An
-    unconfigured manual-review repository reads its own `origin/HEAD`, so a
-    newly added repository needs no policy edit for its default base.
+    unconfigured manual-review repository refreshes and reads its own
+    `origin/HEAD`, so a newly added repository needs no policy edit for its
+    default base and a remote default change is observed.
     """
     if repo_registry.same_repo(repo, runner.REPO):
         return runtime_target.DEFAULT_BRANCH
@@ -101,26 +102,46 @@ def default_branch_for(runner, repo):
     if cfg is not None:
         return cfg.get("default_branch")
     clone = repo_registry.manual_clone(runner.STATE, repo)
+    # A clone's origin/HEAD is a local symbolic ref, stale after a remote
+    # default change; ask the remote before trusting it. A failed refresh keeps
+    # the last known local value, and policy allowances are checked first.
+    try:
+        author_snapshot.git(clone, "remote", "set-head", "origin", "--auto")
+    except (author_snapshot.AuthorRefused, OSError):
+        pass
     try:
         ref = author_snapshot.git(clone, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").decode().strip()
     except (author_snapshot.AuthorRefused, OSError):
         return None
-    return ref[len("origin/"):] if ref.startswith("origin/") else (ref or None)
+    if not ref.startswith("origin/"):
+        return None
+    branch = ref[len("origin/"):]
+    if not branch:
+        return None
+    try:
+        author_snapshot.git(clone, "rev-parse", "--verify", f"refs/remotes/origin/{branch}")
+    except (author_snapshot.AuthorRefused, OSError):
+        return None
+    return branch
 
 
 def provision(runner, repo):
     """Make a clone available for a manual review of any repository.
 
-    Configured repositories (and the primary) already have one. Any other
-    repository is cloned once, on demand, into the runner state; it never joins
-    the automatic `repos` list. Returns True when the clone is usable, False
-    when the repository cannot be cloned (missing, private without access, or
-    the clone timed out).
+    Configured repositories keep their configured clone and are never
+    relocated. A generated entry whose clone was removed is repaired at its
+    state path; any other repository is cloned once, on demand, into the runner
+    state and never joins the automatic `repos` list. Returns True when this
+    path has nothing to do or the clone is usable.
     """
-    if repo_registry.same_repo(repo, runner.REPO) or \
-            repo_registry.by_repo(getattr(runner, "REPOS", []), repo) is not None:
-        return True
     path = repo_registry.manual_clone(runner.STATE, repo)
+    cfg = repo_registry.by_repo(getattr(runner, "REPOS", []), repo)
+    if cfg is not None and Path(cfg["clone"]) != path:
+        # A configured repository keeps its operator-provisioned clone; this
+        # path never relocates it.
+        return True
+    if cfg is None and repo_registry.same_repo(repo, runner.REPO):
+        return True
     if path is None:
         return False
     if (path / ".git").is_dir():
