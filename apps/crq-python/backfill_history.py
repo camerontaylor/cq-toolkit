@@ -13,7 +13,8 @@ import subprocess
 import review_ledger as ledger
 from backfill_accounting import ranges
 
-REVIEWER_FORMATS = {"0.8.2": "coderabbit-agent-0.8.2", "0.9.2": "coderabbit-agent-0.9.2"}
+REVIEWER_FORMATS = {"0.8.2": "coderabbit-agent-0.8.2", "0.9.2": "coderabbit-agent-0.9.2",
+                    "0.9.9": "coderabbit-agent-0.9.9"}
 
 CLASSES = ("crq-counted-cycle", "merged-current-receipt", "github-app-review",
            "github-agent-review")

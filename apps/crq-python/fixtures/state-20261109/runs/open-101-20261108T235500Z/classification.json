@@ -1,22 +1,23 @@
 {
-  "bad_lines": 0,
-  "counted": true,
-  "events": 3,
   "exit": 0,
-  "failure_provenance": {
-    "causes": [],
-    "complete": true,
-    "version": 1
-  },
+  "events": 3,
+  "bad_lines": 0,
   "findings": 1,
-  "outcome": "completed",
-  "reviewed_files": 1,
+  "unverified_findings": 0,
   "severity_counts": {
     "critical": 0,
-    "info": 0,
     "major": 0,
     "minor": 1,
-    "none": 0,
-    "trivial": 0
-  }
+    "trivial": 0,
+    "info": 0,
+    "none": 0
+  },
+  "outcome": "completed",
+  "reviewed_files": 1,
+  "failure_provenance": {
+    "version": 1,
+    "complete": true,
+    "causes": []
+  },
+  "counted": true
 }

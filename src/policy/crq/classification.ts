@@ -10,6 +10,7 @@ import { pythonStrip } from './repairBinding.js';
 
 const types = new Set([
   'finding',
+  'unverified_finding',
   'complete',
   'error',
   'action_required',
@@ -90,6 +91,7 @@ export function classify(bytes: Uint8Array | null, exitCode: number | null): Jso
     (e) => e.get('type') === 'action_required' || e.get('status') === 'awaiting_confirmation',
   );
   const findings = events.filter((e) => e.get('type') === 'finding');
+  const unverified = events.filter((e) => e.get('type') === 'unverified_finding');
   const complete = events.filter((e) => e.get('type') === 'complete');
   const last = events.at(-1);
   const counts = new Map<string, number>(
@@ -221,6 +223,7 @@ export function classify(bytes: Uint8Array | null, exitCode: number | null): Jso
     ['events', int(events.length)],
     ['bad_lines', int(bad)],
     ['findings', int(findings.length)],
+    ['unverified_findings', int(unverified.length)],
     ['severity_counts', object([...counts].map(([k, v]) => [k, int(v)]))],
     ['outcome', outcome],
   ];

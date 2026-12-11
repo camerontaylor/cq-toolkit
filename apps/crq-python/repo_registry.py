@@ -8,6 +8,7 @@ are 4, so a non-primary repo defaults to 3 (between ordinary and backfill).
 """
 import datetime as dt
 import fnmatch
+import json
 from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional
@@ -15,15 +16,20 @@ from typing import Any, Dict, List, Optional
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 BRANCH = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._/-]*[A-Za-z0-9])?")
 TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+TARGET_REF_PREFIXES = ("refs/remotes/origin/", "refs/heads/", "origin/")
 
 DEFAULT_RANK = 3
 MIN_RANK = 2  # a configured repo may compete with primary ordinary work, never outrank pre-merge reviews
 MAX_RANK = 4  # never below backfill/coverage/author tier 4
 DEFAULT_FINDINGS = "issue"
 FINDINGS_MODES = ("issue", "none")
+OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 
 _ALLOWED = frozenset({"repo", "clone", "default_branch", "discovery", "floor", "quiet_minutes",
                       "include", "exclude", "rank_tier", "findings", "scan_extra_classes"})
+_ALLOWED_AUTO = frozenset({"enabled", "owners", "exclude", "discovery", "findings", "rank_tier",
+                           "include", "exclude_globs", "active_days", "refresh_minutes",
+                           "max_new_clones", "quiet_minutes", "scan_extra_classes"})
 
 
 def _identity(slug: Any) -> str:
@@ -108,6 +114,7 @@ def parse_entry(entry: Any) -> Dict[str, Any]:
 
 
 def parse(config: Dict[str, Any]) -> List[Dict[str, Any]]:
+    parse_auto(config)  # validate the optional block even when disabled
     entries = config.get("repos", [])
     if not isinstance(entries, list):
         raise ValueError("repos must be a list of per-repo objects")
@@ -128,11 +135,145 @@ def parse(config: Dict[str, Any]) -> List[Dict[str, Any]]:
     return repos
 
 
+def _auto_refuse(why: str) -> None:
+    raise ValueError(f"auto_discovery: {why}")
+
+
+def parse_auto(config: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Optional owner-wide repository discovery block; absent means off.
+
+    Enabled discovery adds active repositories the operator has not configured
+    explicitly, without a code or per-repo config change. It is PR-only by
+    default: every new repository is too expensive and too noisy for push
+    ranges, and issue filing stays off unless the operator asks for it.
+    """
+    raw = config.get("auto_discovery")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - _ALLOWED_AUTO:
+        _auto_refuse("must be an object with only known keys")
+    enabled = raw.get("enabled", False)
+    if type(enabled) is not bool:
+        _auto_refuse("enabled must be a boolean")
+    owners = raw.get("owners")
+    if not isinstance(owners, list) or not owners or any(
+            not isinstance(owner, str) or not OWNER.fullmatch(owner) for owner in owners):
+        _auto_refuse("owners must be a non-empty list of owner names")
+    exclude = raw.get("exclude", [])
+    if not isinstance(exclude, list) or any(
+            not isinstance(repo, str) or not SLUG.fullmatch(repo) for repo in exclude):
+        _auto_refuse("exclude must be a list of owner/name repositories")
+    discovery = raw.get("discovery", {"push": False, "pr": True})
+    if not isinstance(discovery, dict) or set(discovery) - {"push", "pr"}:
+        _auto_refuse("discovery may only contain push/pr booleans")
+    push = discovery.get("push", False)
+    pr = discovery.get("pr", True)
+    if type(push) is not bool or type(pr) is not bool:
+        _auto_refuse("discovery push/pr must be booleans")
+    findings = raw.get("findings", "none")
+    if findings not in FINDINGS_MODES:
+        _auto_refuse(f"findings must be one of {FINDINGS_MODES}")
+    rank = raw.get("rank_tier", DEFAULT_RANK)
+    if type(rank) is not int or not MIN_RANK <= rank <= MAX_RANK:
+        _auto_refuse(f"rank_tier must be an integer in [{MIN_RANK}, {MAX_RANK}]")
+    include = _string_list(raw, "include", ["**"])
+    exclude_globs = _string_list(raw, "exclude_globs", [])
+    quiet = raw.get("quiet_minutes")
+    if quiet is not None and (type(quiet) is not int or quiet <= 0):
+        _auto_refuse("quiet_minutes must be a positive integer")
+    active = raw.get("active_days", 30)
+    if type(active) is not int or not 1 <= active <= 3650:
+        _auto_refuse("active_days must be an integer in [1, 3650]")
+    refresh = raw.get("refresh_minutes", 60)
+    if type(refresh) is not int or not 1 <= refresh <= 1440:
+        _auto_refuse("refresh_minutes must be an integer in [1, 1440]")
+    clones = raw.get("max_new_clones", 3)
+    if type(clones) is not int or not 0 <= clones <= 20:
+        _auto_refuse("max_new_clones must be an integer in [0, 20]")
+    scan_extra = raw.get("scan_extra_classes", [])
+    if not isinstance(scan_extra, list) or any(
+            not isinstance(x, str) or not x or "\n" in x or "\r" in x or "\0" in x for x in scan_extra):
+        _auto_refuse("scan_extra_classes must be a list of denylist class ids")
+    return {"enabled": enabled, "owners": list(owners), "exclude": list(exclude),
+            "push": push, "pr": pr, "findings": findings, "rank_tier": rank,
+            "include": include, "exclude_globs": exclude_globs, "quiet_minutes": quiet,
+            "active_days": active, "refresh_minutes": refresh, "max_new_clones": clones,
+            "scan_extra_classes": list(scan_extra)}
+
+
+def load_auto(path: Any) -> List[Dict[str, Any]]:
+    """Generated catalog -> parsed entries; unreadable or foreign rows are skipped.
+
+    The catalog is runner state, not operator config: a partial write or a row
+    for a repository that has since disappeared must not take the queue down.
+    Every surviving row still passes the same fail-closed parse_entry.
+    """
+    try:
+        raw = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    entries: List[Dict[str, Any]] = []
+    for row in raw:
+        try:
+            entries.append(parse_entry(row))
+        except ValueError:
+            continue
+    return entries
+
+
+def merge_auto(configured: List[Dict[str, Any]], auto: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Configured entries always win; generated rows only add repositories."""
+    merged = list(configured)
+    repos = {_identity(cfg["repo"]) for cfg in merged}
+    names = {_identity(cfg["name"]) for cfg in merged}
+    for cfg in auto:
+        if _identity(cfg["repo"]) in repos or _identity(cfg["name"]) in names:
+            continue
+        repos.add(_identity(cfg["repo"]))
+        names.add(_identity(cfg["name"]))
+        merged.append(cfg)
+    return merged
+
+
 def by_repo(repos: List[Dict[str, Any]], slug: Optional[str]) -> Optional[Dict[str, Any]]:
     if not slug:
         return None
     wanted = _identity(slug)
     return next((cfg for cfg in repos if _identity(cfg["repo"]) == wanted), None)
+
+
+def target_name(value: Any) -> Any:
+    """Branch name for a policy target spelling; unrelated forms stay verbatim.
+
+    An operator or client may name the same base as `main`, `origin/main` or
+    `refs/remotes/origin/main`; all three denote the branch. The raw target is
+    still compared to the policy list first, so the normalization only adds
+    spellings, never removes a granted one.
+    """
+    if not isinstance(value, str):
+        return value
+    for prefix in TARGET_REF_PREFIXES:
+        if value.startswith(prefix) and len(value) > len(prefix):
+            return value[len(prefix):]
+    return value
+
+
+def target_allowed(policy_branches: List[str], default_branch: Optional[str], target: Any) -> bool:
+    """Operator branches plus the repository's own default branch.
+
+    The static policy list stays authoritative for shared or stacked bases.
+    A repository's configured or discovered default needs no separate policy
+    edit, which is what makes a newly added repository reviewable without a
+    code or policy change. Branch-name spellings are equivalent.
+    """
+    if target in policy_branches:
+        return True
+    name = target_name(target)
+    if name in policy_branches:
+        return True
+    return isinstance(default_branch, str) and bool(default_branch) and name == default_branch
 
 
 def manual_clone(state: Any, slug: Any) -> Optional[Path]:

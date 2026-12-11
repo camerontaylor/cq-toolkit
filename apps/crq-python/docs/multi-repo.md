@@ -60,6 +60,55 @@ Validation lives in `repo_registry.py` (fail-closed like every other config
 parser here: unknown keys, bad slugs, bad timestamps, out-of-range ranks
 refuse the config).
 
+## Owner-wide discovery (`auto_discovery`)
+
+Per-repo entries stay the explicit path, but a fleet host can review any
+repository the owner creates without editing config or code. The optional
+block names owners to enumerate; the runner writes a generated catalog
+(`state/auto-repos.json`) and merges it after `repos` at start-up, so a
+configured entry always wins and removing the block restores the static list.
+
+```json
+{"auto_discovery": {
+   "enabled": true,
+   "owners": ["camerontaylor"],
+   "exclude": ["camerontaylor/private-notes"],
+   "active_days": 30,
+   "refresh_minutes": 60,
+   "max_new_clones": 3,
+   "discovery": {"push": false, "pr": true},
+   "include": ["**"], "exclude_globs": [],
+   "rank_tier": 3, "findings": "none"}}
+```
+
+- `enabled` (default false), `owners` (required, one owner per entry).
+- `exclude` skips repository slugs; `exclude_globs` is the path filter applied to
+the entries discovery adds (configured entries keep their own filters).
+- `active_days` (default 30) keeps repositories pushed to within the window;
+  archived, forked and empty repositories are always skipped, as are the
+  primary repo and anything in `repos`.
+- `refresh_minutes` (default 60) is the catalog mtime freshness window; a
+  tick inside it spends no forge call.
+- `max_new_clones` (default 3) caps how many clones one refresh may create;
+  the rest are deferred to later refreshes. A clone is made through the same
+  transport as a manual review, so a failed clone is deferred, never a
+  half-provisioned entry.
+- Entry fields mirror a configured repo (`discovery`, `floor`, `quiet_minutes`,
+  path filters, `rank_tier`, `findings`, `scan_extra_classes`). The defaults
+  are deliberately conservative: PR-only discovery, `findings: "none"`, and a
+  fresh `floor` (no history before the repo joined the catalog).
+- A refresh only enumerates and clones. It never dispatches, writes the queue
+  or files an issue; newly discovered entries join discovery on the next
+  process start. `python3 crq.py auto-repos [--dry-run]` refreshes on demand
+  under the runner lock.
+
+**Onboarding a new repository** needs no code change: create it under an
+`owners` entry, push, then either wait for the next natural tick or run
+`crq.py auto-repos`, restart the tick unit so the catalog is merged, and let
+PR discovery enroll it. To review a repository once without onboarding it,
+use `cq review.submit --repo owner/name` (manual review clones on demand and
+never adds the repo to `repos`).
+
 ## Identity and migration
 
 - Every queue item *reads* as carrying `repo` (`owner/name`): legacy items

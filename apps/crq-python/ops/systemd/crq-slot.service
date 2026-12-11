@@ -6,6 +6,9 @@ Nice=10
 Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true
 Environment=CODERABBIT_CLI_UPDATE_MANAGED=true
+# The fleet agent-list gate is fail-closed: paseo ls of a remote daemon needs
+# PASEO_PASSWORD, or every open-PR review blocks as "agent list unavailable".
+EnvironmentFile=-%h/.local/state/paseo/env
 WorkingDirectory=@CRQ_ROOT@
 ExecStart=/usr/bin/env python3 @CRQ_ROOT@/crq_slot.py
 TimeoutStartSec=10min

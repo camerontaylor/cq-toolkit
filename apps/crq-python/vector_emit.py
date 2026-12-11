@@ -265,6 +265,12 @@ def classify_vectors() -> Dict[str, Any]:
         _classify("blocking-finding-is-recorded-with-completion",
                   '{"type":"finding","severity":"major","comment":"fix"}\n'
                   '{"type":"complete","status":"review_completed","reviewedFiles":1}\n', 0),
+        _classify("unverified-finding-is-progress",
+                  '{"type":"unverified_finding","verificationUnavailable":true,'
+                  '"fileName":"a.md","comment":"maybe"}\n'
+                  '{"type":"finding","severity":"minor","title":"t"}\n'
+                  '{"type":"complete","status":"review_completed","unverifiedFindings":1,'
+                  '"reviewedFiles":["a.md"]}\n', 0),
         _classify("affirmative-no-fresh-completion-is-skipped",
                   '{"type":"complete","status":"review_completed",'
                   '"message":"no fresh detailed review was performed"}\n', 0),

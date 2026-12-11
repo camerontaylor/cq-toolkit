@@ -20,6 +20,7 @@ import review_history
 import review_notify
 import review_receipt
 import repo_registry
+import runtime_target
 
 MAX_BYTES = 6 * 1024 * 1024
 MAX_SNAPSHOT_BYTES = 5 * 1024 * 1024
@@ -85,6 +86,26 @@ def clone_url(runner, repo):
     if at < 0:
         return f"https://github.com/{repo}.git"
     return url[:at] + repo + url[at + len(runner.REPO):]
+
+
+def default_branch_for(runner, repo):
+    """Default base branch for a repository, or None when it cannot be proved.
+
+    Configured repositories and the primary read their declared default. An
+    unconfigured manual-review repository reads its own `origin/HEAD`, so a
+    newly added repository needs no policy edit for its default base.
+    """
+    if repo_registry.same_repo(repo, runner.REPO):
+        return runtime_target.DEFAULT_BRANCH
+    cfg = repo_registry.by_repo(getattr(runner, "REPOS", []), repo)
+    if cfg is not None:
+        return cfg.get("default_branch")
+    clone = repo_registry.manual_clone(runner.STATE, repo)
+    try:
+        ref = author_snapshot.git(clone, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").decode().strip()
+    except (author_snapshot.AuthorRefused, OSError):
+        return None
+    return ref[len("origin/"):] if ref.startswith("origin/") else (ref or None)
 
 
 def provision(runner, repo):
@@ -427,12 +448,16 @@ def handle(raw, runner, *, principal, policy):
         # slug still has nothing to clone.
         if repo_registry.manual_clone(runner.STATE, inputs["repo"]) is None:
             return review_receipt.canonical(dict(v=1, action="observed", state="unsupported", reason="unsupported-repo"))
-        if inputs["target"] not in policy.get("branches", []):
-            raise ValueError("target branch denied")
         key = admission.key_digest(inputs, repeat=req.get("repeat", False))
         result = admission.retry(q, req["request_id"], key)
         if result is None and not provision(runner, inputs["repo"]):
             return review_receipt.canonical(dict(v=1, action="observed", state="unsupported", reason="repo-unavailable"))
+        # The operator list stays authoritative; a repository's own default
+        # branch needs no policy entry (and origin/HEAD is only readable after
+        # the clone exists, so this follows provision).
+        if not repo_registry.target_allowed(policy.get("branches", []),
+                                            default_branch_for(runner, inputs["repo"]), inputs["target"]):
+            raise ValueError("target branch denied")
         if result is None:
             clone = clone_for(runner, inputs["repo"])
             # Snapshot bundles supply the unpublished head; only the base must be fetched.
