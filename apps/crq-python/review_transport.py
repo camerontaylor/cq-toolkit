@@ -515,13 +515,13 @@ def handle(raw, runner, *, principal, policy):
         result = admission.retry(q, req["request_id"], key)
         if result is None and not provision(runner, inputs["repo"]):
             return review_receipt.canonical(dict(v=1, action="observed", state="unsupported", reason="repo-unavailable"))
-        # The operator list stays authoritative; a repository's own default
-        # branch needs no policy entry. Check policy first so an explicit
-        # allowance never spends a remote lookup.
-        if not target_authorized(runner, inputs["repo"], inputs["target"],
-                                 policy.get("branches", [])):
-            raise ValueError("target branch denied")
         if result is None:
+            # A replay returns the saved result: it must not be re-authorized
+            # against a default branch that has since changed. New submissions
+            # keep provisioning, then policy, then the default lookup.
+            if not target_authorized(runner, inputs["repo"], inputs["target"],
+                                     policy.get("branches", [])):
+                raise ValueError("target branch denied")
             clone = clone_for(runner, inputs["repo"])
             # Snapshot bundles supply the unpublished head; only the base must be fetched.
             needed = [inputs["base_commit"]] if "snapshot" in req else [inputs["base_commit"], inputs["head_commit"]]

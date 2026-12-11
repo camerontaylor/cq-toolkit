@@ -104,7 +104,7 @@ def _pending_repos(runner):
     return {repo_registry._identity(item.get("repo"))
             for item in items
             if isinstance(item, dict) and item.get("repo")
-            and item.get("state") not in terminal}
+            and (item.get("state") not in terminal or item.get("issue_pending"))}
 
 
 def refresh(runner, dry=False, force=False):
@@ -177,7 +177,7 @@ def refresh(runner, dry=False, force=False):
         clone = repo_registry.manual_clone(runner.STATE, slug)
         if clone is None:
             continue
-        if not (clone / ".git").is_dir():
+        if not (clone / ".git").exists():
             if dry:
                 log.append(f"auto discovery {slug}: would clone")
                 continue
@@ -187,7 +187,7 @@ def refresh(runner, dry=False, force=False):
             attempts += 1
             next_index = (start + offset + 1) % len(order)
             import review_transport  # local import: provisioning imports this module's caller
-            if not review_transport.provision(runner, slug) or not (clone / ".git").is_dir():
+            if not review_transport.provision(runner, slug) or not (clone / ".git").exists():
                 log.append(f"auto discovery {slug}: clone unavailable")
                 continue
         prior = old.get(repo_registry._identity(slug))

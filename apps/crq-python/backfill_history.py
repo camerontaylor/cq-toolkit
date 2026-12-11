@@ -13,6 +13,10 @@ import subprocess
 import review_ledger as ledger
 from backfill_accounting import ranges
 
+# 0.9.9 emits `reviewedFiles` as string path names (captured fixture
+# coderabbit-0.9.9-terminal.json); object path/blob/intervals rows belong to
+# the vendor-output contract, handled by terminal_scope and the TypeScript
+# adapter, not by adapted_terminal_scope.
 REVIEWER_FORMATS = {"0.8.2": "coderabbit-agent-0.8.2", "0.9.2": "coderabbit-agent-0.9.2",
                     "0.9.9": "coderabbit-agent-0.9.9"}
 

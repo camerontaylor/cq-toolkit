@@ -203,6 +203,16 @@ class RefreshTests(unittest.TestCase):
             self.assertTrue(auto_repos.refresh(runner, force=True))
             self.assertGreater(runner.calls, before)
 
+    def test_a_linked_worktree_clone_is_catalogued(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = repo_registry.manual_clone(td, "owner/agents")
+            path.mkdir(parents=True)
+            (path / ".git").write_text("gitdir: /elsewhere\n")
+            log = auto_repos.refresh(Runner(td, max_new_clones=0))
+            entries = repo_registry.load_auto(Path(td) / auto_repos.CATALOG)
+            self.assertEqual([entry["repo"] for entry in entries], ["owner/agents"])
+            self.assertFalse(any("clone unavailable" in line for line in log))
+
     def test_a_pending_item_retains_an_ineligible_entry(self):
         with tempfile.TemporaryDirectory() as td:
             prior = {"repo": "owner/agents", "clone": str(clone(td, "owner/agents")),
@@ -220,6 +230,23 @@ class RefreshTests(unittest.TestCase):
             self.assertFalse(entries[0]["push"] or entries[0]["pr"])
             self.assertEqual(entries[0]["floor"], "2020-01-01T00:00:00Z")
             self.assertTrue(any("retained owner/agents" in line for line in log))
+
+    def test_pending_issue_delivery_retains_an_ineligible_entry(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / auto_repos.CATALOG
+            path.write_text(json.dumps([{
+                "repo": "owner/agents", "clone": str(clone(td, "owner/agents")),
+                "default_branch": "main", "discovery": {"push": True, "pr": False},
+                "floor": "2020-01-01T00:00:00Z", "findings": "issue"}]))
+            (Path(td) / "queue.json").write_text(json.dumps({"items": [
+                {"id": "push-agents", "repo": "owner/agents", "state": "done",
+                 "issue_pending": True}]}))
+            old = time.time() - 3600
+            os.utime(path, (old, old))
+            auto_repos.refresh(Runner(td, rows=[]))
+            entries = repo_registry.load_auto(path)
+            self.assertEqual([entry["repo"] for entry in entries], ["owner/agents"])
+            self.assertFalse(entries[0]["push"] or entries[0]["pr"])
 
     def test_an_ineligible_entry_without_pending_work_is_dropped(self):
         with tempfile.TemporaryDirectory() as td:

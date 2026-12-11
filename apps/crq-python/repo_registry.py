@@ -287,6 +287,8 @@ def target_allowed(policy_branches: List[str], default_branch: Optional[str], ta
     name = target_name(target)
     if name in policy_branches:
         return True
+    if any(target_name(policy) == name for policy in policy_branches):
+        return True
     return (isinstance(default_branch, str) and bool(default_branch)
             and name == target_name(default_branch))
 

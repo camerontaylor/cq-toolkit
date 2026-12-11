@@ -61,6 +61,14 @@ class HistoryTest(unittest.TestCase):
         for key in ("max_file_bytes", "max_total_bytes"):
             self.assertEqual(policy[key], witness["verified_bounds"][key])
 
+    def test_real_099_terminal_keeps_string_names(self):
+        raw = (Path(__file__).parent / "fixtures/coderabbit-0.9.9-terminal.json").read_bytes()
+        terminal = json.loads(raw)
+        names = terminal["reviewedFiles"]
+        self.assertEqual(len(names), 20)
+        self.assertTrue(all(isinstance(name, str) for name in names))
+        self.assertEqual(history.REVIEWER_FORMATS["0.9.9"], "coderabbit-agent-0.9.9")
+
     def test_names_adapter_credits_only_confirmed_submitted_hunks(self):
         base = self.f.commit({"a": b"before\n", "b": b"before\n", "deleted": b"old\n"})
         head = self.f.commit({"a": b"after\n", "b": b"after\n", "deleted": None})
@@ -72,7 +80,7 @@ class HistoryTest(unittest.TestCase):
             return (json.dumps({"type": "review_context", "baseCommit": base}) + "\n" + json.dumps({
                 "type": "complete", "status": "review_completed", "outcome": "completed",
                 "reviewedFiles": names, **changes})).encode()
-        for version in ("0.8.2", "0.9.2"):
+        for version in ("0.8.2", "0.9.2", "0.9.9"):
             evidence = {**proof, "cli_version": version, "format": "coderabbit-agent-" + version}
             rows = history.adapted_terminal_scope(self.f.repo, stream(["a", "deleted"]), item, meta, evidence)
             self.assertEqual([r["path"] for r in rows], ["a"])

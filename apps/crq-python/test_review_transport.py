@@ -1,4 +1,5 @@
 """review_transport: origin/HEAD refresh and generated-clone repair."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -121,6 +122,32 @@ class DefaultBranchTests(unittest.TestCase):
             self.assertTrue(review_transport.target_authorized(
                 Runner(td), "other/repo", "release", ["release"]))
         lookup.assert_not_called()
+
+    def test_a_replayed_submit_skips_the_current_target_policy(self):
+        runner = SimpleNamespace(STATE=Path("."), REPO="owner/primary",
+                                 load_queue=lambda: {
+                                     "items": [{"id": "item-1", "target": "release",
+                                                "identity_inputs": {"repo": "owner/primary",
+                                                                     "head_commit": "h", "head_tree": "t"}}],
+                                     "review_requests": {"r1": {"item": "item-1"}}})
+        req = {"op": "submit", "request_id": "r1",
+               "inputs": {"repo": "owner/primary", "target": "release"}}
+        policy = {"write": ["developer"], "enabled": True, "branches": []}
+        with mock.patch.object(review_transport, "decode", return_value=req), \
+                mock.patch.object(review_transport.queue_transport, "validate_policy",
+                                  return_value=policy), \
+                mock.patch.object(review_transport.admission, "retry",
+                                  return_value={"state": "done"}), \
+                mock.patch.object(review_transport.admission, "key_digest",
+                                  return_value="key"), \
+                mock.patch.object(review_transport, "history_projection", return_value={}), \
+                mock.patch.object(review_transport, "history_cue", return_value={}), \
+                mock.patch.object(review_transport.operation, "validate"), \
+                mock.patch.object(review_transport, "target_authorized") as authorize:
+            result = json.loads(review_transport.handle("ignored", runner, principal="developer",
+                                                        policy=policy))
+        authorize.assert_not_called()
+        self.assertEqual(result["state"], "done")
 
 
 class ProvisionTests(unittest.TestCase):
