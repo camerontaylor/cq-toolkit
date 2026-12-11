@@ -89,6 +89,15 @@ class ExampleTests(HistoryGitMixin, SnapshotGitFixture, unittest.TestCase):
         self.assertIn("server-verified", result["cue"])
         self.assertIn("wait behind first reviews", result["cue"])
 
+    def test_ref_prefixed_targets_share_one_history_key(self):
+        resolved = facts(base=self.base, base_tree=self.base_tree,
+                         head=self.base, head_tree=self.base_tree)
+        for stored, query in (("refs/heads/main", "main"), ("main", "refs/heads/main"),
+                              ("origin/main", "refs/remotes/origin/main")):
+            with self.subTest(stored=stored, query=query):
+                q = queue(item("lr-a", resolved, task="T", target=stored))
+                self.assertTrue(self.project(q, task="T", target=query)["repeat"])
+
     def _two_linked(self, *, older_reviewed, newer_reviewed):
         def row(name, created, reviewed):
             return item(name, facts(base=self.base, base_tree=self.base_tree,

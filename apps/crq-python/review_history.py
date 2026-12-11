@@ -151,7 +151,7 @@ def _entries_for(q, *, repo, target, task, branch, predecessor, head, head_tree,
         if item.get("target") is None:
             if not explicit:
                 continue
-        elif item.get("target") != target:
+        elif repo_registry.target_name(item.get("target")) != repo_registry.target_name(target):
             continue
         prior_head = inputs.get("head_commit")
         # An explicit link is itself the continuity claim: it must not depend on
