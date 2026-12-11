@@ -224,15 +224,19 @@ def load_auto(path: Any) -> List[Dict[str, Any]]:
 
 
 def merge_auto(configured: List[Dict[str, Any]], auto: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Configured entries always win; generated rows only add repositories."""
+    """Configured entries always win; generated rows only add repositories.
+
+    A generated row that shares a short name with a configured repository is
+    still kept: discovery refuses new candidates with that name, but pending
+    work already enrolled under the generated row must stay resolvable by its
+    full repository identity, which is what every execution lookup uses.
+    """
     merged = list(configured)
     repos = {_identity(cfg["repo"]) for cfg in merged}
-    names = {_identity(cfg["name"]) for cfg in merged}
     for cfg in auto:
-        if _identity(cfg["repo"]) in repos or _identity(cfg["name"]) in names:
+        if _identity(cfg["repo"]) in repos:
             continue
         repos.add(_identity(cfg["repo"]))
-        names.add(_identity(cfg["name"]))
         merged.append(cfg)
     return merged
 

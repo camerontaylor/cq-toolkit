@@ -223,6 +223,17 @@ class AutoDiscoveryTests(unittest.TestCase):
                          ["camerontaylor/infra", "camerontaylor/agents"])
         self.assertEqual(merged[0]["clone"], "/srv/crq/infra")
 
+    def test_merge_keeps_catalog_row_when_a_configured_name_collides(self):
+        configured = repo_registry.parse({"repo": PRIMARY, "repos": [
+            entry(repo="other/app", clone="/srv/crq/other-app")]})
+        auto = repo_registry.parse({"repo": PRIMARY, "repos": [
+            entry(repo="owner/app", clone="/srv/crq/owner-app")]})
+        merged = repo_registry.merge_auto(configured, auto)
+        self.assertEqual([cfg["repo"] for cfg in merged], ["other/app", "owner/app"])
+        found = repo_registry.by_repo(merged, "owner/app")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["clone"], "/srv/crq/owner-app")
+
     def test_startup_parse_validates_the_block(self):
         with self.assertRaises(ValueError):
             repo_registry.parse({"repo": PRIMARY, "auto_discovery": {"owners": []}})
