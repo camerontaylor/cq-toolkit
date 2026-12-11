@@ -13,10 +13,12 @@ import subprocess
 import review_ledger as ledger
 from backfill_accounting import ranges
 
-# 0.9.9 emits `reviewedFiles` as string path names (captured fixture
-# coderabbit-0.9.9-terminal.json); object path/blob/intervals rows belong to
-# the vendor-output contract, handled by terminal_scope and the TypeScript
-# adapter, not by adapted_terminal_scope.
+# 0.8.2 through 0.9.9 emit `reviewedFiles` as string path names (captured
+# fixtures coderabbit-0.9.9-terminal.json and coderabbit-0.9.2-terminal.json).
+# Under submitted-hunks-v1 a listed path confirms every submitted head-side
+# hunk of that file; unlisted files remain debt. Object path/blob/intervals
+# rows belong to the vendor-output contract, handled by terminal_scope and the
+# TypeScript adapter, not by adapted_terminal_scope.
 REVIEWER_FORMATS = {"0.8.2": "coderabbit-agent-0.8.2", "0.9.2": "coderabbit-agent-0.9.2",
                     "0.9.9": "coderabbit-agent-0.9.9"}
 
@@ -109,7 +111,7 @@ def submitted_scope(repo, base, head):
 
 
 def adapted_terminal_scope(repo, raw, item, meta, proof):
-    """Known CLI formats: vendor-confirmed hunks, never requested whole files."""
+    """Known name-only formats: a listed file confirms all its submitted hunks."""
     version = proof.get("cli_version")
     if not isinstance(version, str) or version not in REVIEWER_FORMATS or proof.get("format") != REVIEWER_FORMATS[version]:
         raise ledger.IntegrityError("unknown reviewer version/output format")

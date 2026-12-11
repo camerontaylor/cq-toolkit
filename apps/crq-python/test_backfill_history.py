@@ -69,6 +69,21 @@ class HistoryTest(unittest.TestCase):
         self.assertTrue(all(isinstance(name, str) for name in names))
         self.assertEqual(history.REVIEWER_FORMATS["0.9.9"], "coderabbit-agent-0.9.9")
 
+    def test_099_name_only_credit_covers_every_submitted_hunk(self):
+        base = self.f.commit({"a": b"1\n2\n3\n4\n5\n6\n"})
+        head = self.f.commit({"a": b"1\nx\n3\n4\n5\ny\n"})
+        item = {"head": head, "base": base, "attempt_id": "attempt"}
+        meta = {"head": head, "base": base, "run_id": "run"}
+        submitted = history.submitted_scope(self.f.repo, base, head)
+        self.assertEqual(submitted[0]["intervals"], [[2, 2], [6, 6]])
+        proof = {"cli_version": "0.9.9", "format": "coderabbit-agent-0.9.9", **item,
+                 "run_id": "run", "submitted_scope": submitted}
+        raw = (json.dumps({"type": "review_context", "baseCommit": base}) + "\n" + json.dumps({
+            "type": "complete", "status": "review_completed", "outcome": "completed",
+            "reviewedFiles": ["a"]})).encode()
+        rows = history.adapted_terminal_scope(self.f.repo, raw, item, meta, proof)
+        self.assertEqual(rows, submitted)
+
     def test_names_adapter_credits_only_confirmed_submitted_hunks(self):
         base = self.f.commit({"a": b"before\n", "b": b"before\n", "deleted": b"old\n"})
         head = self.f.commit({"a": b"after\n", "b": b"after\n", "deleted": None})
@@ -84,6 +99,7 @@ class HistoryTest(unittest.TestCase):
             evidence = {**proof, "cli_version": version, "format": "coderabbit-agent-" + version}
             rows = history.adapted_terminal_scope(self.f.repo, stream(["a", "deleted"]), item, meta, evidence)
             self.assertEqual([r["path"] for r in rows], ["a"])
+            self.assertEqual(rows[0]["intervals"], [[1, 1]])
         rows = history.adapted_terminal_scope(self.f.repo, stream(["a", "deleted"]), item, meta, proof)
         self.assertEqual([r["path"] for r in rows], ["a"])
         self.assertEqual(rows[0]["intervals"], [[1, 1]])

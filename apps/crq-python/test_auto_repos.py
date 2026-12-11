@@ -203,11 +203,32 @@ class RefreshTests(unittest.TestCase):
             path = Path(td) / auto_repos.CATALOG
             auto_repos.refresh(Runner(td, max_new_clones=0))
             before = path.read_text()
+            cursor = (Path(td) / auto_repos.CURSOR).read_text()
             old = time.time() - 3600
             os.utime(path, (old, old))
-            log = auto_repos.refresh(Runner(td, max_new_clones=0, fail=True))
+            with self.assertRaisesRegex(RuntimeError, "inventory incomplete"):
+                auto_repos.refresh(Runner(td, max_new_clones=0, fail=True))
             self.assertEqual(path.read_text(), before)
-            self.assertTrue(any("inventory incomplete" in line for line in log))
+            self.assertEqual((Path(td) / auto_repos.CURSOR).read_text(), cursor)
+
+    def test_a_missing_queue_is_an_empty_pending_set(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(auto_repos._pending_repos(Runner(td)), set())
+
+    def test_an_unreadable_queue_aborts_refresh_without_rewriting(self):
+        for payload in (b"{", b'{"items": {}}', b"[]"):
+            with self.subTest(payload=payload):
+                with tempfile.TemporaryDirectory() as td:
+                    clone(td, "owner/agents")
+                    path = Path(td) / auto_repos.CATALOG
+                    auto_repos.refresh(Runner(td, max_new_clones=0))
+                    before = path.read_text()
+                    (Path(td) / "queue.json").write_bytes(payload)
+                    old = time.time() - 3600
+                    os.utime(path, (old, old))
+                    with self.assertRaises(ValueError):
+                        auto_repos.refresh(Runner(td, max_new_clones=0))
+                    self.assertEqual(path.read_text(), before)
 
     def test_fresh_catalog_skips_the_forge(self):
         with tempfile.TemporaryDirectory() as td:

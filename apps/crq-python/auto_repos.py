@@ -92,13 +92,16 @@ def _pending_repos(runner):
     to it. `quiet_reason` and the planners look the repository up in `REPOS`,
     not in the discovery result.
     """
+    path = Path(runner.STATE) / "queue.json"
     try:
-        raw = json.loads((Path(runner.STATE) / "queue.json").read_text())
-    except (OSError, ValueError):
+        raw = json.loads(path.read_text())
+    except FileNotFoundError:
         return set()
+    except ValueError as exc:
+        raise ValueError(f"queue.json unreadable: {exc}") from exc
     items = raw.get("items") if isinstance(raw, dict) else None
     if not isinstance(items, list):
-        return set()
+        raise ValueError("queue.json has no items list")
     terminal = {"done", "skipped", "failed", "cancelled"}
     return {repo_registry._identity(item.get("repo"))
             for item in items
@@ -173,9 +176,8 @@ def refresh(runner, dry=False, force=False):
                 continue
             wanted.append((slug, branch))
     if failed:
-        log.append("auto discovery inventory incomplete for "
-                   + ", ".join(failed) + "; catalog retained")
-        return log
+        raise RuntimeError("auto discovery inventory incomplete for "
+                           + ", ".join(failed) + "; catalog retained")
     # `merge_auto` and `parse` key repositories by short name as well as slug,
     # so two owners with the same repository name would both clone and write,
     # then one would vanish at the next start. Keep one deterministic winner
