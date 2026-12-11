@@ -178,6 +178,14 @@ class ProvisionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             self.assertTrue(review_transport.provision(self._runner(td), "owner/primary"))
 
+    def test_a_stale_generated_row_for_the_primary_needs_no_clone(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = repo_registry.manual_clone(td, "owner/primary")
+            runner = self._runner(td, [{"repo": "owner/primary", "clone": str(path)}])
+            with mock.patch.object(review_transport.subprocess, "run") as run:
+                self.assertTrue(review_transport.provision(runner, "owner/primary"))
+            run.assert_not_called()
+
     def test_a_malformed_slug_is_refused_without_git(self):
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(review_transport.subprocess, "run") as run:

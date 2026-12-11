@@ -84,7 +84,30 @@ def _pushed_at(row):
         return None
 
 
-def refresh(runner, dry=False):
+def _pending_repos(runner):
+    """Identities with admitted queue work, including a non-terminal item.
+
+    Discovery eligibility and execution configuration are separate: a
+    repository that ages out of `active_days` must stop receiving new work but
+    keep its clone configuration while an already admitted item still refers
+    to it. `quiet_reason` and the planners look the repository up in `REPOS`,
+    not in the discovery result.
+    """
+    try:
+        raw = json.loads((Path(runner.STATE) / "queue.json").read_text())
+    except (OSError, ValueError):
+        return set()
+    items = raw.get("items") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        return set()
+    terminal = {"done", "skipped", "failed", "cancelled"}
+    return {repo_registry._identity(item.get("repo"))
+            for item in items
+            if isinstance(item, dict) and item.get("repo")
+            and item.get("state") not in terminal}
+
+
+def refresh(runner, dry=False, force=False):
     """Refresh the catalog when stale; returns human-readable log lines.
 
     `runner` is the crq module (or a test double with the same seams). The
@@ -98,7 +121,7 @@ def refresh(runner, dry=False):
     if cfg is None or not cfg["enabled"]:
         return []
     path = Path(runner.STATE) / CATALOG
-    if not dry and path.exists():
+    if not dry and not force and path.exists():
         age = time.time() - path.stat().st_mtime
         if age < cfg["refresh_minutes"] * 60:
             return []
@@ -176,6 +199,27 @@ def refresh(runner, dry=False):
             "include": cfg["include"], "exclude": cfg["exclude_globs"],
             "rank_tier": cfg["rank_tier"], "findings": cfg["findings"],
             "scan_extra_classes": cfg["scan_extra_classes"]})
+    kept = {repo_registry._identity(entry["repo"]) for entry in entries}
+    pending = _pending_repos(runner)
+    for identity, prior in old.items():
+        if (identity in kept or identity in configured or identity == primary
+                or identity in excluded or identity not in pending):
+            continue
+        # The repository is no longer eligible for discovery, but an admitted
+        # item can still need its clone and rank. Keep the execution entry and
+        # disable both discovery sources so it receives no new work.
+        entries.append({
+            "repo": prior["repo"], "clone": prior["clone"],
+            "default_branch": prior["default_branch"],
+            "discovery": {"push": False, "pr": False},
+            "floor": prior.get("floor"),
+            "quiet_minutes": prior.get("quiet_minutes"),
+            "include": prior.get("include", ["**"]),
+            "exclude": prior.get("exclude", []),
+            "rank_tier": prior.get("rank_tier", repo_registry.DEFAULT_RANK),
+            "findings": prior.get("findings", repo_registry.DEFAULT_FINDINGS),
+            "scan_extra_classes": prior.get("scan_extra_classes", [])})
+        log.append(f"auto discovery retained {prior['repo']}: pending item")
     if not dry:
         import repair_tick
         repair_tick.atomic(Path(runner.STATE) / CURSOR, {"next": next_index})

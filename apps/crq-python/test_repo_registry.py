@@ -169,6 +169,8 @@ class TargetTests(unittest.TestCase):
         self.assertTrue(repo_registry.target_allowed(["main"], "custom", "custom"))
         self.assertFalse(repo_registry.target_allowed(["main"], "custom", "release"))
         self.assertFalse(repo_registry.target_allowed(["main"], None, "custom"))
+        for spelling in ("custom", "origin/custom"):
+            self.assertTrue(repo_registry.target_allowed(["main"], "origin/custom", spelling))
 
     def test_branch_name_spellings_are_equivalent(self):
         for target in ("main", "origin/main", "refs/remotes/origin/main", "refs/heads/main"):

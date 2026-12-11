@@ -4084,6 +4084,8 @@ def main() -> int:
     p.add_argument("--revalidation", required=True)
     p = sub.add_parser("auto-repos", help="refresh the owner repository catalog; never dispatches")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--force", action="store_true",
+                   help="ignore the refresh_minutes freshness gate")
     p = sub.add_parser("tick")
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("start", help="tick restricted to one item (still honours cap/cooldown/secret scan)")
@@ -4204,8 +4206,16 @@ def main() -> int:
             return 3
     elif args.cmd == "auto-repos":
         def catalog():
-            return auto_repos.refresh(sys.modules[__name__], args.dry_run)
-        out = with_lock(catalog, lock_wait=90)
+            return auto_repos.refresh(sys.modules[__name__], args.dry_run, args.force)
+        try:
+            out = with_lock(catalog, lock_wait=90)
+        except OSError as exc:
+            # The one-JSON-artifact contract covers failure too: a traceback
+            # with empty stdout is not a result a caller can parse.
+            print(json.dumps({"command": "auto-repos", "dry_run": args.dry_run,
+                              "ok": False, "error": str(exc)[:300], "lines": []},
+                             sort_keys=True))
+            return 1
         result = {"command": "auto-repos", "dry_run": args.dry_run,
                   "ok": out is not None, "lines": out or []}
         print(json.dumps(result, sort_keys=True))

@@ -287,7 +287,8 @@ def target_allowed(policy_branches: List[str], default_branch: Optional[str], ta
     name = target_name(target)
     if name in policy_branches:
         return True
-    return isinstance(default_branch, str) and bool(default_branch) and name == default_branch
+    return (isinstance(default_branch, str) and bool(default_branch)
+            and name == target_name(default_branch))
 
 
 def manual_clone(state: Any, slug: Any) -> Optional[Path]:

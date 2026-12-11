@@ -193,6 +193,48 @@ class RefreshTests(unittest.TestCase):
             self.assertEqual(auto_repos.refresh(runner), [])
             self.assertEqual(runner.calls, before)
 
+    def test_force_refreshes_a_fresh_catalog(self):
+        with tempfile.TemporaryDirectory() as td:
+            clone(td, "owner/agents")
+            clone(td, "owner/jcode")
+            runner = Runner(td)
+            auto_repos.refresh(runner)
+            before = runner.calls
+            self.assertTrue(auto_repos.refresh(runner, force=True))
+            self.assertGreater(runner.calls, before)
+
+    def test_a_pending_item_retains_an_ineligible_entry(self):
+        with tempfile.TemporaryDirectory() as td:
+            prior = {"repo": "owner/agents", "clone": str(clone(td, "owner/agents")),
+                     "default_branch": "main", "discovery": {"push": True, "pr": True},
+                     "floor": "2020-01-01T00:00:00Z", "findings": "issue"}
+            path = Path(td) / auto_repos.CATALOG
+            path.write_text(json.dumps([prior]))
+            (Path(td) / "queue.json").write_text(json.dumps({"items": [
+                {"id": "open-agents-pr7", "repo": "owner/agents", "state": "pending"}]}))
+            old = time.time() - 3600
+            os.utime(path, (old, old))
+            log = auto_repos.refresh(Runner(td, rows=[]))
+            entries = repo_registry.load_auto(path)
+            self.assertEqual([entry["repo"] for entry in entries], ["owner/agents"])
+            self.assertFalse(entries[0]["push"] or entries[0]["pr"])
+            self.assertEqual(entries[0]["floor"], "2020-01-01T00:00:00Z")
+            self.assertTrue(any("retained owner/agents" in line for line in log))
+
+    def test_an_ineligible_entry_without_pending_work_is_dropped(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / auto_repos.CATALOG
+            path.write_text(json.dumps([{
+                "repo": "owner/agents", "clone": str(clone(td, "owner/agents")),
+                "default_branch": "main", "discovery": {"push": False, "pr": True},
+                "floor": "2020-01-01T00:00:00Z", "findings": "issue"}]))
+            (Path(td) / "queue.json").write_text(json.dumps({"items": [
+                {"id": "open-agents-pr7", "repo": "owner/agents", "state": "done"}]}))
+            old = time.time() - 3600
+            os.utime(path, (old, old))
+            auto_repos.refresh(Runner(td, rows=[]))
+            self.assertEqual(repo_registry.load_auto(path), [])
+
     def test_disabled_block_does_nothing(self):
         with tempfile.TemporaryDirectory() as td:
             runner = Runner(td, enabled=False)

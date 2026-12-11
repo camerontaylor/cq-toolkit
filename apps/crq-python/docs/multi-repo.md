@@ -110,15 +110,22 @@ the entries discovery adds (configured entries keep their own filters).
   fresh `floor` (no history before the repo joined the catalog).
 - A refresh only enumerates and clones. It never dispatches, writes the queue
   or files an issue; newly discovered entries join discovery on the next
-  process start. `python3 crq.py auto-repos [--dry-run]` refreshes on demand
-  under the runner lock. It writes one JSON result to stdout and the
+  process start. `python3 crq.py auto-repos [--dry-run] [--force]` refreshes
+  on demand under the runner lock; `--force` bypasses the `refresh_minutes`
+  freshness gate for onboarding. It writes one JSON result to stdout and the
   human-readable refresh lines to stderr; a disabled or no-op refresh still
   writes a JSON result with an empty `lines` list.
+- A repository that leaves `active_days` stops receiving new discovery but
+  keeps its catalog entry, clone and rank while a non-terminal queue item
+  still names it. The retained entry has both discovery sources off, so
+  `quiet_reason` and the planners can finish the admitted work.
 
 **Onboarding a new repository** needs no code change: create it under an
 `owners` entry, push, then either wait for the next natural tick or run
-`crq.py auto-repos`, restart the tick unit so the catalog is merged, and let
-PR discovery enroll it. To review a repository once without onboarding it,
+`crq.py auto-repos --force` (a plain `auto-repos` is a no-op while the
+catalog is younger than `refresh_minutes`), restart the tick unit so the
+catalog is merged, and let PR discovery enroll it. To review a repository
+once without onboarding it,
 use `cq review.submit --repo owner/name` (manual review clones on demand and
 never adds the repo to `repos`).
 

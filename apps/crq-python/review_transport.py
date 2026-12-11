@@ -170,6 +170,10 @@ def provision(runner, repo):
     state and never joins the automatic `repos` list. Returns True when this
     path has nothing to do or the clone is usable.
     """
+    if repo_registry.same_repo(repo, runner.REPO):
+        # The primary clone is operator-provisioned; a stale generated row for
+        # it must never send provisioning to the manual clone path.
+        return True
     path = repo_registry.manual_clone(runner.STATE, repo)
     cfg = repo_registry.by_repo(getattr(runner, "REPOS", []), repo)
     if cfg is not None:
@@ -180,8 +184,6 @@ def provision(runner, repo):
         if (path / ".git").exists():
             # A linked worktree has a `.git` file, not a directory.
             return True
-    elif repo_registry.same_repo(repo, runner.REPO):
-        return True
     if path is None:
         return False
     if (path / ".git").is_dir():
