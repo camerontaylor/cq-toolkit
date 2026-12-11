@@ -247,7 +247,9 @@ def configured_with_auto(config: Dict[str, Any], catalog: Any) -> List[Dict[str,
     repos = parse(config)
     auto = parse_auto(config)
     if auto is not None and auto["enabled"]:
-        return merge_auto(repos, load_auto(catalog))
+        primary = _identity(config.get("repo"))
+        generated = [cfg for cfg in load_auto(catalog) if _identity(cfg["repo"]) != primary]
+        return merge_auto(repos, generated)
     return repos
 
 

@@ -232,7 +232,7 @@ class AutoDiscoveryTests(unittest.TestCase):
         from pathlib import Path
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "auto.json"
-            path.write_text(json.dumps([entry()]))
+            path.write_text(json.dumps([entry(), entry(repo=PRIMARY, clone="/s/primary")]))
             configured = repo_registry.parse({"repo": PRIMARY})
             self.assertEqual(repo_registry.configured_with_auto({"repo": PRIMARY}, path), configured)
             disabled = {"repo": PRIMARY, "auto_discovery": {"enabled": False, "owners": ["camerontaylor"]}}
