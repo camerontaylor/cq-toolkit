@@ -245,15 +245,17 @@ class CurrentTest(CurrentFixture, unittest.TestCase):
             if lines:
                 self.assertIn("auto discovery catalog", err.getvalue())
 
-    def test_auto_repos_cli_reports_an_oserror_as_json(self):
-        with mock.patch.object(sys, "argv", ["crq", "auto-repos"]), \
-             mock.patch.object(crq, "with_lock", side_effect=OSError("disk full")), \
-             contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(crq.main(), 1)
-        result = json.loads(out.getvalue())
-        self.assertFalse(result["ok"])
-        self.assertIn("disk full", result["error"])
-        self.assertEqual(result["lines"], [])
+    def test_auto_repos_cli_reports_refresh_failures_as_json(self):
+        for failure in (OSError("disk full"), ValueError("bad config"), RuntimeError("clone failed")):
+            with self.subTest(failure=type(failure).__name__), \
+                 mock.patch.object(sys, "argv", ["crq", "auto-repos"]), \
+                 mock.patch.object(crq, "with_lock", side_effect=failure), \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(crq.main(), 1)
+            result = json.loads(out.getvalue())
+            self.assertFalse(result["ok"])
+            self.assertIn(str(failure), result["error"])
+            self.assertEqual(result["lines"], [])
 
     def test_tick_reports_a_starved_reconcile_pass(self):
         """The digest line is what makes a starved pass visible without a probe."""

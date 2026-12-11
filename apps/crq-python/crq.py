@@ -4209,7 +4209,7 @@ def main() -> int:
             return auto_repos.refresh(sys.modules[__name__], args.dry_run, args.force)
         try:
             out = with_lock(catalog, lock_wait=90)
-        except OSError as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             # The one-JSON-artifact contract covers failure too: a traceback
             # with empty stdout is not a result a caller can parse.
             print(json.dumps({"command": "auto-repos", "dry_run": args.dry_run,

@@ -25,7 +25,7 @@ class DefaultBranchTests(unittest.TestCase):
         def fake_git(cwd, *args):
             calls.append(args)
             if args[:2] == ("ls-remote", "--symref"):
-                return b""
+                raise OSError("offline")
             if args == ("remote", "set-head", "origin", "--auto"):
                 return b""
             if args[0] == "symbolic-ref":
@@ -43,7 +43,7 @@ class DefaultBranchTests(unittest.TestCase):
     def test_failed_refresh_falls_back_to_the_local_head(self):
         def fake_git(cwd, *args):
             if args[:2] == ("ls-remote", "--symref"):
-                return b""
+                raise OSError("offline")
             if args == ("remote", "set-head", "origin", "--auto"):
                 raise review_transport.author_snapshot.AuthorRefused("offline")
             if args[0] == "symbolic-ref":
@@ -115,6 +115,20 @@ class DefaultBranchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, \
                 mock.patch.object(review_transport.author_snapshot, "git", side_effect=fake_git):
             self.assertEqual(review_transport.default_branch_for(Runner(td), "other/repo"), "trunk")
+
+    def test_an_absent_remote_default_does_not_use_the_local_ref(self):
+        def fake_git(cwd, *args):
+            if args[:2] == ("ls-remote", "--symref"):
+                return b""
+            if args[0] == "symbolic-ref":
+                return b"origin/main\n"
+            if args[:2] == ("remote", "set-head"):
+                return b""
+            raise AssertionError(args)
+
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(review_transport.author_snapshot, "git", side_effect=fake_git):
+            self.assertIsNone(review_transport.default_branch_for(Runner(td), "other/repo"))
 
     def test_policy_allowance_skips_the_default_lookup(self):
         with tempfile.TemporaryDirectory() as td, \

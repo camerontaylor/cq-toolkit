@@ -114,8 +114,14 @@ def default_branch_for(runner, repo):
     clone = repo_registry.manual_clone(runner.STATE, repo)
     try:
         branch = _advertised_default(clone)
+        looked_up = True
     except (author_snapshot.AuthorRefused, OSError):
         branch = None
+        looked_up = False
+    if looked_up and branch is None:
+        # The remote answered and advertised no default. Never fall back to a
+        # stale local symbolic ref in that case.
+        return None
     if branch:
         if not repo_registry.BRANCH.fullmatch(branch):
             return None

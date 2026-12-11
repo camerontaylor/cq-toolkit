@@ -67,6 +67,23 @@ class Runner:
         return "2026-12-11T00:00:00Z"
 
 
+class TwoOwnerRunner(Runner):
+    def __init__(self, state, **kwargs):
+        super().__init__(state, **kwargs)
+        self.CONFIG["auto_discovery"]["owners"] = ["owner", "other"]
+
+    def gh_json(self, args):
+        self.calls += 1
+        if args[:2] in (["api", "users/owner"], ["api", "users/other"]):
+            return {"type": "User"}
+        if args[:2] == ["api", "user"]:
+            return {"login": "owner"}
+        owner = "other" if "/other/" in args[-1] else "owner"
+        rows = [row for row in self.rows
+                if row["full_name"].split("/", 1)[0] == owner]
+        return [rows[i:i + 100] for i in range(0, len(rows), 100)]
+
+
 def clone(state, slug):
     path = repo_registry.manual_clone(state, slug)
     (path / ".git").mkdir(parents=True, exist_ok=True)
@@ -247,6 +264,39 @@ class RefreshTests(unittest.TestCase):
             entries = repo_registry.load_auto(path)
             self.assertEqual([entry["repo"] for entry in entries], ["owner/agents"])
             self.assertFalse(entries[0]["push"] or entries[0]["pr"])
+
+    def test_an_excluded_repository_with_pending_work_is_retained(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / auto_repos.CATALOG
+            path.write_text(json.dumps([{
+                "repo": "owner/agents", "clone": str(clone(td, "owner/agents")),
+                "default_branch": "main", "discovery": {"push": True, "pr": True},
+                "floor": "2020-01-01T00:00:00Z", "findings": "issue"}]))
+            (Path(td) / "queue.json").write_text(json.dumps({"items": [
+                {"id": "open-agents-pr7", "repo": "owner/agents", "state": "reviewing"}]}))
+            runner = Runner(td, rows=[])
+            runner.CONFIG["auto_discovery"]["exclude"] = ["owner/agents"]
+            old = time.time() - 3600
+            os.utime(path, (old, old))
+            auto_repos.refresh(runner)
+            entries = repo_registry.load_auto(path)
+            self.assertEqual([entry["repo"] for entry in entries], ["owner/agents"])
+            self.assertFalse(entries[0]["push"] or entries[0]["pr"])
+
+    def test_same_name_candidates_get_one_stable_winner(self):
+        rows = [
+            {"full_name": "owner/app", "default_branch": "main", "archived": False,
+             "fork": False, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"},
+            {"full_name": "other/app", "default_branch": "main", "archived": False,
+             "fork": False, "size": 10, "pushed_at": "2026-12-10T00:00:00Z"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            clone(td, "owner/app")
+            clone(td, "other/app")
+            log = auto_repos.refresh(TwoOwnerRunner(td, rows=rows))
+            entries = repo_registry.load_auto(Path(td) / auto_repos.CATALOG)
+            self.assertEqual([entry["repo"] for entry in entries], ["other/app"])
+            self.assertTrue(any("name collision" in line for line in log))
 
     def test_an_ineligible_entry_without_pending_work_is_dropped(self):
         with tempfile.TemporaryDirectory() as td:

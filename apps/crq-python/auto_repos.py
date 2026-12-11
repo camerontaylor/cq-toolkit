@@ -129,8 +129,9 @@ def refresh(runner, dry=False, force=False):
     # `runner.REPOS` already carries last run's generated entries, so the
     # configured set must be reparsed from CONFIG or every discovered repo
     # would look configured and the catalog would shrink to nothing.
-    configured = {repo_registry._identity(entry["repo"])
-                  for entry in repo_registry.parse(getattr(runner, "CONFIG", {}))}
+    configured_entries = repo_registry.parse(getattr(runner, "CONFIG", {}))
+    configured = {repo_registry._identity(entry["repo"]) for entry in configured_entries}
+    configured_names = {repo_registry._identity(entry["name"]) for entry in configured_entries}
     excluded = {repo_registry._identity(repo) for repo in cfg["exclude"]}
     primary = repo_registry._identity(runner.REPO)
     cutoff = runner.now() - dt.timedelta(days=cfg["active_days"])
@@ -166,6 +167,24 @@ def refresh(runner, dry=False, force=False):
         log.append("auto discovery inventory incomplete for "
                    + ", ".join(failed) + "; catalog retained")
         return log
+    # `merge_auto` and `parse` key repositories by short name as well as slug,
+    # so two owners with the same repository name would both clone and write,
+    # then one would vanish at the next start. Keep one deterministic winner
+    # and never spend a clone attempt on the loser.
+    by_name = {}
+    for slug, branch in wanted:
+        name = repo_registry._identity(slug.split("/", 1)[1])
+        if name in configured_names:
+            log.append(f"auto discovery {slug}: name collision with a configured repository")
+            continue
+        by_name.setdefault(name, []).append((slug, branch))
+    wanted = []
+    for name in sorted(by_name):
+        candidates = sorted(by_name[name])
+        wanted.append(candidates[0])
+        for loser in candidates[1:]:
+            log.append(f"auto discovery {loser[0]}: name collision; using {candidates[0][0]}")
+    wanted.sort()
     entries = []
     attempts = 0
     order = sorted(wanted)
@@ -203,7 +222,7 @@ def refresh(runner, dry=False, force=False):
     pending = _pending_repos(runner)
     for identity, prior in old.items():
         if (identity in kept or identity in configured or identity == primary
-                or identity in excluded or identity not in pending):
+                or identity not in pending):
             continue
         # The repository is no longer eligible for discovery, but an admitted
         # item can still need its clone and rank. Keep the execution entry and
@@ -220,6 +239,7 @@ def refresh(runner, dry=False, force=False):
             "findings": prior.get("findings", repo_registry.DEFAULT_FINDINGS),
             "scan_extra_classes": prior.get("scan_extra_classes", [])})
         log.append(f"auto discovery retained {prior['repo']}: pending item")
+    entries.sort(key=lambda entry: entry["repo"].casefold())
     if not dry:
         import repair_tick
         repair_tick.atomic(Path(runner.STATE) / CURSOR, {"next": next_index})
