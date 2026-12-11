@@ -41,6 +41,7 @@ import merged_reconcile
 import push_current
 import pr_enroll
 import repo_registry
+import auto_repos
 import usage_slots
 import backfill_runtime
 import backfill_jobs
@@ -87,7 +88,9 @@ WT_ROOT = Path(CONFIG["worktree_root"])
 WT_PREFIX = CONFIG["worktree_prefix"]
 REPO = CONFIG["repo"]
 # Non-primary reviewed repositories ([] keeps single-repo behavior); docs/multi-repo.md.
-REPOS = repo_registry.parse(CONFIG)
+# The generated catalog is merged only while `auto_discovery` is enabled; a
+# configured entry always wins, and an unreadable catalog is simply empty.
+REPOS = repo_registry.configured_with_auto(CONFIG, STATE / auto_repos.CATALOG)
 
 
 def item_repo(item: Dict[str, Any]) -> str:
@@ -702,7 +705,8 @@ def classify(ndjson: Path, exit_code: Optional[int]) -> Dict[str, Any]:
             try:
                 value = json.loads(line)
                 if not isinstance(value, dict) or not isinstance(value.get("type"), str) or value.get("type") not in {
-                        "finding", "complete", "error", "action_required", "status", "heartbeat", "review_context"}:
+                        "finding", "unverified_finding", "complete", "error", "action_required", "status",
+                        "heartbeat", "review_context"}:
                     bad_lines += 1
                     continue
                 if value.get("type") == "finding" and not (isinstance(value.get("severity"), str) and value["severity"]):
@@ -713,6 +717,7 @@ def classify(ndjson: Path, exit_code: Optional[int]) -> Dict[str, Any]:
     errors = [e for e in events if e.get("type") == "error"]
     actions = [e for e in events if e.get("type") == "action_required" or e.get("status") == "awaiting_confirmation"]
     findings = [e for e in events if e.get("type") == "finding"]
+    unverified = [e for e in events if e.get("type") == "unverified_finding"]
     terminal = events
     last = terminal[-1] if terminal else {}
     complete = [e for e in events if e.get("type") == "complete"]
@@ -721,7 +726,8 @@ def classify(ndjson: Path, exit_code: Optional[int]) -> Dict[str, Any]:
         severity = f.get("severity") if isinstance(f.get("severity"), str) else "none"
         counts[severity] = counts.get(severity, 0) + 1
     res: Dict[str, Any] = {"exit": exit_code, "events": len(events), "bad_lines": bad_lines,
-                           "findings": len(findings), "severity_counts": counts}
+                           "findings": len(findings), "unverified_findings": len(unverified),
+                           "severity_counts": counts}
     # Authorization is derived from every structured cause, never message text.
     causes = []
     proof_complete = ndjson.exists() and bad_lines == 0 and type(exit_code) is int
@@ -3702,6 +3708,16 @@ def tick(dry: bool = False, only: Optional[str] = None, ignore_quiet: bool = Fal
             isinstance(CONFIG.get("merged_discovery"), dict) and
             CONFIG["merged_discovery"].get("enabled") is True)))
         save_queue(q)
+    if only is None:
+        # Owner-wide catalog refresh: generated entries are merged at the next
+        # process start, so newly found repositories join discovery next tick.
+        # It runs after same-tick enrollment (retention sees that work) and
+        # after admission, status and heartbeat, so a hung clone cannot delay
+        # this tick's core effects.
+        try:
+            log += auto_repos.refresh(sys.modules[__name__], dry)
+        except (ValueError, OSError, RuntimeError) as exc:
+            log.append("auto discovery failed: " + str(exc)[:200])
     return log
 
 
@@ -4069,6 +4085,10 @@ def main() -> int:
     p = sub.add_parser("repair-revalidate-fixed", help="record explicit evidence for one merged legacy repair; never dispatch")
     p.add_argument("job")
     p.add_argument("--revalidation", required=True)
+    p = sub.add_parser("auto-repos", help="refresh the owner repository catalog; never dispatches")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--force", action="store_true",
+                   help="ignore the refresh_minutes freshness gate")
     p = sub.add_parser("tick")
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("start", help="tick restricted to one item (still honours cap/cooldown/secret scan)")
@@ -4186,6 +4206,25 @@ def main() -> int:
                 return 3
         except (ValueError, OSError, RuntimeError) as exc:
             print(f"repair-revalidate-fixed refused: {exc}", file=sys.stderr)
+            return 3
+    elif args.cmd == "auto-repos":
+        def catalog():
+            return auto_repos.refresh(sys.modules[__name__], args.dry_run, args.force)
+        try:
+            out = with_lock(catalog, lock_wait=90)
+        except (ValueError, OSError, RuntimeError) as exc:
+            # The one-JSON-artifact contract covers failure too: a traceback
+            # with empty stdout is not a result a caller can parse.
+            print(json.dumps({"command": "auto-repos", "dry_run": args.dry_run,
+                              "ok": False, "error": str(exc)[:300], "lines": []},
+                             sort_keys=True))
+            return 1
+        result = {"command": "auto-repos", "dry_run": args.dry_run,
+                  "ok": out is not None, "lines": out or []}
+        print(json.dumps(result, sort_keys=True))
+        for line in out or []:
+            print(line, file=sys.stderr)
+        if out is None:
             return 3
     elif args.cmd in ("tick", "start"):
         only = getattr(args, "item", None)

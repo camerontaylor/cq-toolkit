@@ -25,6 +25,7 @@ import { rangesOf } from './backfillInventory.js';
 export const REVIEWER_FORMATS: ReadonlyMap<string, string> = new Map([
   ['0.8.2', 'coderabbit-agent-0.8.2'],
   ['0.9.2', 'coderabbit-agent-0.9.2'],
+  ['0.9.9', 'coderabbit-agent-0.9.9'],
 ]);
 
 const MAX_ANCHOR_LINE = 1_000_000n;

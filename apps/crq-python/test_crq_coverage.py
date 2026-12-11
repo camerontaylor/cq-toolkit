@@ -210,7 +210,7 @@ class CoverageFallbackTargetTest(unittest.TestCase):
             self.assertIn("Environment=CODERABBIT_CLI_UPDATE_MANAGED=true", text)
 
     def test_backfill_child_records_scope_and_preflight_refusal(self):
-        for version in ("0.8.2", "0.9.2", "0.9.1", "unknown"):
+        for version in ("0.8.2", "0.9.2", "0.9.9", "0.9.1", "unknown"):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as td:
                 root = Path(td); run_dir = root / "run"; run_dir.mkdir()
                 meta = {"cmd": ["coderabbit", "review"], "kind": "backfill", "worktree": td,
@@ -230,7 +230,7 @@ class CoverageFallbackTargetTest(unittest.TestCase):
                 self.assertTrue((run_dir / "exit.json").exists())
                 self.assertEqual(preflight.call_args.kwargs["env"]["CODERABBIT_CLI_DISABLE_AUTO_UPDATE"], "true")
                 self.assertEqual(preflight.call_args.kwargs["env"]["CODERABBIT_CLI_UPDATE_MANAGED"], "true")
-                if version in ("0.8.2", "0.9.2"):
+                if version in ("0.8.2", "0.9.2", "0.9.9"):
                     self.assertEqual(result, 0); spawn.assert_called_once()
                     proof = json.loads((run_dir / "submission.json").read_text())
                     self.assertEqual(proof["attempt_id"], "attempt")

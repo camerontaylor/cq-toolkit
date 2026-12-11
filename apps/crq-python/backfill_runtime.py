@@ -430,6 +430,14 @@ def harvest(c, queue, item, rdir, meta, classification, exit_code, *, terminal_v
             jobs.defer_terminal_quota(queue, item, ended_at, wait)
         elif outcome in ("auth", "action_required"):
             queue.update(paused=True, pause_reason="backfill vendor authentication/action required; operator ruling needed")
+            owned = (run.get("run_id") == meta.get("run_id")
+                     and hold.get("item") == item.get("id")
+                     and hold.get("vendor_run_id") == meta.get("run_id"))
+            if not owned:
+                # The pause is queue-wide, but another run owns this item and
+                # reservation; terminating them would clear its ownership.
+                c.save_queue(queue)
+                return "backfill auth without run ownership; retain run ownership"
             outcome = "auth"
         if outcome != "rate_limited":
             jobs.terminal(queue, item, ended_at, outcome, vendor_terminal=True,

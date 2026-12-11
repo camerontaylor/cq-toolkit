@@ -19,6 +19,21 @@ from test_crq_fixtures import (
 )
 
 class CurrentTest(CurrentFixture, unittest.TestCase):
+    def test_catalog_refresh_follows_same_tick_discovery_and_enrollment(self):
+        order = []
+
+        def record(name, result):
+            def call(*args):
+                order.append(name)
+                return result
+            return call
+
+        with mock.patch.object(crq.push_current, "discover", side_effect=record("push", [])), \
+             mock.patch.object(crq.pr_enroll, "enroll", side_effect=record("enroll", [])), \
+             mock.patch.object(crq.auto_repos, "refresh", side_effect=record("refresh", [])):
+            self.tick()
+        self.assertEqual(order, ["push", "enroll", "refresh"])
+
     def test_aggregate_deadline_and_budget_context_restored(self):
         clock = mock.Mock(return_value=10.0)
         budget = crq.ForgeBudget(requests=2, seconds=3, clock=clock)

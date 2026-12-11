@@ -138,6 +138,7 @@ describe('backfill vendor output', () => {
     expect([...REVIEWER_FORMATS]).toEqual([
       ['0.8.2', 'coderabbit-agent-0.8.2'],
       ['0.9.2', 'coderabbit-agent-0.9.2'],
+      ['0.9.9', 'coderabbit-agent-0.9.9'],
     ]);
   });
 

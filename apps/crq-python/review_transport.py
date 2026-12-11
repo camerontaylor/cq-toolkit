@@ -20,6 +20,7 @@ import review_history
 import review_notify
 import review_receipt
 import repo_registry
+import runtime_target
 
 MAX_BYTES = 6 * 1024 * 1024
 MAX_SNAPSHOT_BYTES = 5 * 1024 * 1024
@@ -87,19 +88,108 @@ def clone_url(runner, repo):
     return url[:at] + repo + url[at + len(runner.REPO):]
 
 
+def _advertised_default(clone):
+    """The remote's advertised default branch, without fetching its objects."""
+    out = author_snapshot.git(clone, "ls-remote", "--symref", "origin", "HEAD")
+    for line in out.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
+            return line[len("ref: refs/heads/"):-len("\tHEAD")] or None
+    return None
+
+
+def default_branch_for(runner, repo):
+    """Default base branch for a repository, or None when it cannot be proved.
+
+    Configured repositories and the primary read their declared default. An
+    unconfigured manual-review repository asks the remote for its advertised
+    default, fetches that branch when needed, and only falls back to the local
+    `origin/HEAD` when the remote is unreachable.
+    """
+    if repo_registry.same_repo(repo, runner.REPO):
+        return runtime_target.DEFAULT_BRANCH
+    cfg = repo_registry.by_repo(getattr(runner, "REPOS", []), repo)
+    if cfg is not None:
+        return cfg.get("default_branch")
+    clone = repo_registry.manual_clone(runner.STATE, repo)
+    try:
+        branch = _advertised_default(clone)
+        looked_up = True
+    except (author_snapshot.AuthorRefused, OSError):
+        branch = None
+        looked_up = False
+    if looked_up and branch is None:
+        # The remote answered and advertised no default. Never fall back to a
+        # stale local symbolic ref in that case.
+        return None
+    if branch:
+        if not repo_registry.BRANCH.fullmatch(branch):
+            return None
+        # A new default may not have a local tracking ref yet; fetch just that
+        # branch so `set-head` and later history reads can use it. A fetch
+        # failure does not hide the advertised name: it is still the remote's
+        # default and the review fetch may succeed later.
+        try:
+            author_snapshot.git(clone, "fetch", "--quiet", "origin",
+                                f"{branch}:refs/remotes/origin/{branch}")
+        except (author_snapshot.AuthorRefused, OSError):
+            pass
+        try:
+            author_snapshot.git(clone, "remote", "set-head", "origin", branch)
+        except (author_snapshot.AuthorRefused, OSError):
+            pass
+        return branch
+    # Offline fallback: the local symbolic ref is the last known default.
+    try:
+        author_snapshot.git(clone, "remote", "set-head", "origin", "--auto")
+    except (author_snapshot.AuthorRefused, OSError):
+        pass
+    try:
+        ref = author_snapshot.git(clone, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").decode().strip()
+    except (author_snapshot.AuthorRefused, OSError):
+        return None
+    if not ref.startswith("origin/"):
+        return None
+    branch = ref[len("origin/"):]
+    if not branch:
+        return None
+    try:
+        author_snapshot.git(clone, "rev-parse", "--verify", f"refs/remotes/origin/{branch}")
+    except (author_snapshot.AuthorRefused, OSError):
+        return None
+    return branch
+
+
+def target_authorized(runner, repo, target, policy_branches):
+    """Policy first, so an explicit allowance never spends a remote lookup."""
+    if repo_registry.target_allowed(policy_branches, None, target):
+        return True
+    return repo_registry.target_allowed(policy_branches, default_branch_for(runner, repo), target)
+
+
 def provision(runner, repo):
     """Make a clone available for a manual review of any repository.
 
-    Configured repositories (and the primary) already have one. Any other
-    repository is cloned once, on demand, into the runner state; it never joins
-    the automatic `repos` list. Returns True when the clone is usable, False
-    when the repository cannot be cloned (missing, private without access, or
-    the clone timed out).
+    Configured repositories keep their configured clone and are never
+    relocated. A generated entry whose clone was removed is repaired at its
+    state path; any other repository is cloned once, on demand, into the runner
+    state and never joins the automatic `repos` list. Returns True when this
+    path has nothing to do or the clone is usable.
     """
-    if repo_registry.same_repo(repo, runner.REPO) or \
-            repo_registry.by_repo(getattr(runner, "REPOS", []), repo) is not None:
+    if repo_registry.same_repo(repo, runner.REPO):
+        # The primary clone is operator-provisioned; a stale generated row for
+        # it must never send provisioning to the manual clone path.
         return True
     path = repo_registry.manual_clone(runner.STATE, repo)
+    cfg = repo_registry.by_repo(getattr(runner, "REPOS", []), repo)
+    if cfg is not None:
+        if Path(cfg["clone"]) != path:
+            # A configured repository keeps its operator-provisioned clone;
+            # this path never relocates it.
+            return True
+        if (path / ".git").exists():
+            # A linked worktree has a `.git` file, not a directory.
+            return True
     if path is None:
         return False
     if (path / ".git").is_dir():
@@ -427,13 +517,17 @@ def handle(raw, runner, *, principal, policy):
         # slug still has nothing to clone.
         if repo_registry.manual_clone(runner.STATE, inputs["repo"]) is None:
             return review_receipt.canonical(dict(v=1, action="observed", state="unsupported", reason="unsupported-repo"))
-        if inputs["target"] not in policy.get("branches", []):
-            raise ValueError("target branch denied")
         key = admission.key_digest(inputs, repeat=req.get("repeat", False))
         result = admission.retry(q, req["request_id"], key)
         if result is None and not provision(runner, inputs["repo"]):
             return review_receipt.canonical(dict(v=1, action="observed", state="unsupported", reason="repo-unavailable"))
         if result is None:
+            # A replay returns the saved result: it must not be re-authorized
+            # against a default branch that has since changed. New submissions
+            # keep provisioning, then policy, then the default lookup.
+            if not target_authorized(runner, inputs["repo"], inputs["target"],
+                                     policy.get("branches", [])):
+                raise ValueError("target branch denied")
             clone = clone_for(runner, inputs["repo"])
             # Snapshot bundles supply the unpublished head; only the base must be fetched.
             needed = [inputs["base_commit"]] if "snapshot" in req else [inputs["base_commit"], inputs["head_commit"]]

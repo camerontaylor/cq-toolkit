@@ -151,14 +151,17 @@ def _entries_for(q, *, repo, target, task, branch, predecessor, head, head_tree,
         if item.get("target") is None:
             if not explicit:
                 continue
-        elif item.get("target") != target:
+        elif repo_registry.target_name(item.get("target")) != repo_registry.target_name(target):
             continue
         prior_head = inputs.get("head_commit")
         # An explicit link is itself the continuity claim: it must not depend on
         # metadata that legacy items may not carry.
         same_task = explicit or (task is not None and item.get("task") == task)
-        same_branch = explicit or (branch is not None and branch != target
-                                   and item.get("branch") == branch)
+        same_branch = explicit or (branch is not None
+                                   and repo_registry.target_name(branch)
+                                   != repo_registry.target_name(target)
+                                   and repo_registry.target_name(item.get("branch"))
+                                   == repo_registry.target_name(branch))
         if not (same_task or same_branch):
             continue
         relation, distance = _ancestry(git, prior_head, head)

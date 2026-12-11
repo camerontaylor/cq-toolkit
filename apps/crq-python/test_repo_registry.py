@@ -161,6 +161,110 @@ class ScopeTests(unittest.TestCase):
         self.assertFalse(repo_registry.in_scope(cfg, "src/a.js"))
 
 
+class TargetTests(unittest.TestCase):
+    def test_raw_policy_member_is_allowed(self):
+        self.assertTrue(repo_registry.target_allowed(["main", "merge-queue"], None, "main"))
+
+    def test_repository_default_branch_needs_no_policy_entry(self):
+        self.assertTrue(repo_registry.target_allowed(["main"], "custom", "custom"))
+        self.assertFalse(repo_registry.target_allowed(["main"], "custom", "release"))
+        self.assertFalse(repo_registry.target_allowed(["main"], None, "custom"))
+        for spelling in ("custom", "origin/custom"):
+            self.assertTrue(repo_registry.target_allowed(["main"], "origin/custom", spelling))
+        self.assertTrue(repo_registry.target_allowed(["origin/main"], None, "main"))
+        self.assertTrue(repo_registry.target_allowed(["refs/heads/main"], "other", "main"))
+
+    def test_branch_name_spellings_are_equivalent(self):
+        for target in ("main", "origin/main", "refs/remotes/origin/main", "refs/heads/main"):
+            with self.subTest(target=target):
+                self.assertTrue(repo_registry.target_allowed(["main"], None, target))
+                self.assertTrue(repo_registry.target_allowed([], "main", target))
+
+    def test_unrelated_shapes_stay_verbatim(self):
+        self.assertEqual(repo_registry.target_name("refs/tags/v1"), "refs/tags/v1")
+        self.assertEqual(repo_registry.target_name(None), None)
+        self.assertFalse(repo_registry.target_allowed(["main"], "main", "refs/tags/v1"))
+
+
+class AutoDiscoveryTests(unittest.TestCase):
+    def test_absent_block_is_off(self):
+        self.assertIsNone(repo_registry.parse_auto({"repo": PRIMARY}))
+
+    def test_defaults_are_pr_only_and_issue_free(self):
+        cfg = repo_registry.parse_auto({"auto_discovery": {"owners": ["camerontaylor"]}})
+        self.assertFalse(cfg["enabled"])
+        self.assertFalse(cfg["push"])
+        self.assertTrue(cfg["pr"])
+        self.assertEqual(cfg["findings"], "none")
+        self.assertEqual(cfg["rank_tier"], repo_registry.DEFAULT_RANK)
+        self.assertEqual(cfg["active_days"], 30)
+        self.assertEqual(cfg["refresh_minutes"], 60)
+        self.assertEqual(cfg["max_new_clones"], 3)
+
+    def test_unknown_or_malformed_keys_refuse(self):
+        cases = ({"owners": ["camerontaylor"], "extra": True},
+                 {"owners": []},
+                 {"owners": ["bad/owner"]},
+                 {"owners": ["camerontaylor"], "discovery": {"push": "yes"}},
+                 {"owners": ["camerontaylor"], "active_days": 0},
+                 {"owners": ["camerontaylor"], "exclude": ["not-a-slug"]},
+                 {"owners": ["camerontaylor"], "findings": "noise"})
+        for value in cases:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                repo_registry.parse_auto({"auto_discovery": value})
+
+    def test_merge_keeps_configured_entries_authoritative(self):
+        configured = repo_registry.parse({"repo": PRIMARY, "repos": [entry()]})
+        auto = repo_registry.parse({"repo": PRIMARY, "repos": [
+            entry(repo="camerontaylor/agents", clone="/s/a", findings="none"),
+            entry(repo="camerontaylor/infra", clone="/s/other")]})
+        merged = repo_registry.merge_auto(configured, auto)
+        self.assertEqual([cfg["repo"] for cfg in merged],
+                         ["camerontaylor/infra", "camerontaylor/agents"])
+        self.assertEqual(merged[0]["clone"], "/srv/crq/infra")
+
+    def test_merge_keeps_catalog_row_when_a_configured_name_collides(self):
+        configured = repo_registry.parse({"repo": PRIMARY, "repos": [
+            entry(repo="other/app", clone="/srv/crq/other-app")]})
+        auto = repo_registry.parse({"repo": PRIMARY, "repos": [
+            entry(repo="owner/app", clone="/srv/crq/owner-app")]})
+        merged = repo_registry.merge_auto(configured, auto)
+        self.assertEqual([cfg["repo"] for cfg in merged], ["other/app", "owner/app"])
+        found = repo_registry.by_repo(merged, "owner/app")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["clone"], "/srv/crq/owner-app")
+
+    def test_startup_parse_validates_the_block(self):
+        with self.assertRaises(ValueError):
+            repo_registry.parse({"repo": PRIMARY, "auto_discovery": {"owners": []}})
+
+    def test_catalog_is_ignored_without_an_enabled_block(self):
+        import json, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "auto.json"
+            path.write_text(json.dumps([entry(), entry(repo=PRIMARY, clone="/s/primary")]))
+            configured = repo_registry.parse({"repo": PRIMARY})
+            self.assertEqual(repo_registry.configured_with_auto({"repo": PRIMARY}, path), configured)
+            disabled = {"repo": PRIMARY, "auto_discovery": {"enabled": False, "owners": ["camerontaylor"]}}
+            self.assertEqual(repo_registry.configured_with_auto(disabled, path), configured)
+            enabled = {"repo": PRIMARY, "auto_discovery": {"enabled": True, "owners": ["camerontaylor"]}}
+            self.assertEqual([cfg["repo"] for cfg in repo_registry.configured_with_auto(enabled, path)],
+                             ["camerontaylor/infra"])
+
+    def test_load_auto_skips_unreadable_and_foreign_rows(self):
+        import json, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "auto.json"
+            self.assertEqual(repo_registry.load_auto(path), [])
+            path.write_text("not json")
+            self.assertEqual(repo_registry.load_auto(path), [])
+            path.write_text(json.dumps([entry(), {"repo": "bad"}, "row"]))
+            self.assertEqual([cfg["repo"] for cfg in repo_registry.load_auto(path)],
+                             ["camerontaylor/infra"])
+
+
 class ManualCloneTests(unittest.TestCase):
     def test_identity_keyed_path_under_state(self):
         from pathlib import Path
